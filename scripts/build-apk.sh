@@ -98,52 +98,52 @@ gen_scripts "$LU" luci-app-wb2api
 
 # ---------- 5. 在 alpine 容器里用 apk mkpkg 打包 ----------
 # 挂载工作目录到 /work，用 alpine 自带的 apk-tools v3。
-docker run --rm -v "$ROOT:/work" -w /work alpine:edge sh -c '
-  set -e
-  apk add --no-cache fakeroot python3 >/dev/null
-  A="$1"
-  # ---- wb2api ----
-  fakeroot apk mkpkg \
-    --info "name:wb2api" \
-    --info "version:1.0.0-r1" \
-    --info "description:WorkBuddy2API gateway with embedded web panel" \
-    --info "arch:$A" \
-    --info "license:" \
-    --info "origin:wb2api-openwrt" \
-    --info "url:" \
-    --info "maintainer:" \
-    --info "provides:wb2api-any" \
-    --info "depends:libc ca-certificates" \
-    --script "post-install:.fastbuild/scripts-wb2api/post-install" \
-    --script "post-upgrade:.fastbuild/scripts-wb2api/post-upgrade" \
-    --script "pre-deinstall:.fastbuild/scripts-wb2api/pre-deinstall" \
-    --files ".fastbuild/wb2api-root" \
-    --output "dist-fast/wb2api-1.0.0-r1.apk"
-  # ---- luci-app-wb2api ----
-  fakeroot apk mkpkg \
-    --info "name:luci-app-wb2api" \
-    --info "version:1.0.0-r2" \
-    --info "description:WorkBuddy2API Gateway Control Panel" \
-    --info "arch:noarch" \
-    --info "license:" \
-    --info "origin:luci-app-wb2api" \
-    --info "url:https://github.com/openwrt/luci" \
-    --info "maintainer:OpenWrt LuCI community" \
-    --info "provides:luci-app-wb2api-any" \
-    --info "depends:libc wb2api curl rpcd-mod-ucode ucode" \
-    --script "post-install:.fastbuild/scripts-luci-app-wb2api/post-install" \
-    --script "post-upgrade:.fastbuild/scripts-luci-app-wb2api/post-upgrade" \
-    --script "pre-deinstall:.fastbuild/scripts-luci-app-wb2api/pre-deinstall" \
-    --files ".fastbuild/luci-root" \
-    --output "dist-fast/luci-app-wb2api-1.0.0-r2.apk"
+docker run --rm -i -v "$ROOT:/work" -w /work alpine:edge sh -s -- "$APK_ARCH" <<'DOCKER_EOF'
+set -e
+apk add --no-cache fakeroot python3 >/dev/null
+A="$1"
+# ---- wb2api ----
+fakeroot apk mkpkg \
+  --info "name:wb2api" \
+  --info "version:1.0.0-r1" \
+  --info "description:WorkBuddy2API gateway with embedded web panel" \
+  --info "arch:$A" \
+  --info "license:" \
+  --info "origin:wb2api-openwrt" \
+  --info "url:" \
+  --info "maintainer:" \
+  --info "provides:wb2api-any" \
+  --info "depends:libc ca-certificates" \
+  --script "post-install:.fastbuild/scripts-wb2api/post-install" \
+  --script "post-upgrade:.fastbuild/scripts-wb2api/post-upgrade" \
+  --script "pre-deinstall:.fastbuild/scripts-wb2api/pre-deinstall" \
+  --files ".fastbuild/wb2api-root" \
+  --output "dist-fast/wb2api-1.0.0-r1.apk"
+# ---- luci-app-wb2api ----
+fakeroot apk mkpkg \
+  --info "name:luci-app-wb2api" \
+  --info "version:1.0.0-r2" \
+  --info "description:WorkBuddy2API Gateway Control Panel" \
+  --info "arch:noarch" \
+  --info "license:" \
+  --info "origin:luci-app-wb2api" \
+  --info "url:https://github.com/openwrt/luci" \
+  --info "maintainer:OpenWrt LuCI community" \
+  --info "provides:luci-app-wb2api-any" \
+  --info "depends:libc wb2api curl rpcd-mod-ucode ucode" \
+  --script "post-install:.fastbuild/scripts-luci-app-wb2api/post-install" \
+  --script "post-upgrade:.fastbuild/scripts-luci-app-wb2api/post-upgrade" \
+  --script "pre-deinstall:.fastbuild/scripts-luci-app-wb2api/pre-deinstall" \
+  --files ".fastbuild/luci-root" \
+  --output "dist-fast/luci-app-wb2api-1.0.0-r2.apk"
 
-  echo "### built apks ###"
-  ls -lh dist-fast/*.apk
+echo "### built apks ###"
+ls -lh dist-fast/*.apk
 
-  # 自检：确认 rpcd 插件在 apk 内是 0755（rpcd 只加载可执行脚本）
-  echo "### rpcd plugin mode in apk ###"
-  apk adbdump --format json dist-fast/luci-app-wb2api-1.0.0-r2.apk > /tmp/luci.json
-  python3 -c '
+# 自检：确认 rpcd 插件在 apk 内是 0755（rpcd 只加载可执行脚本）
+echo "### rpcd plugin mode in apk ###"
+apk adbdump --format json dist-fast/luci-app-wb2api-1.0.0-r2.apk > /tmp/luci.json
+python3 - <<'PY_EOF'
 import json
 d=json.load(open("/tmp/luci.json"))
 def walk(nodes):
@@ -153,8 +153,8 @@ def walk(nodes):
             print("  mode:", oct(n.get("acl",{}).get("mode",0)), "size:", n.get("size"))
         walk(n.get("children") or [])
 walk(d.get("paths") or [])
-'
-' sh "$APK_ARCH"
+PY_EOF
+DOCKER_EOF
 
 # ---------- 6. CA 包：从 OpenWrt 官方源下载（noarch，通用） ----------
 BASE="https://downloads.openwrt.org/releases/25.12.1/packages/$ARCH/base"
