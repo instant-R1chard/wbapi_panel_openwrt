@@ -31,10 +31,12 @@ jobs:
             sdk_arch: x86_64-openwrt-25.12
             release_suffix: linux-amd64
             elf_machine: 62        # EM_X86_64
+            go_arch: amd64
           - openwrt_arch: aarch64_cortex-a53
             sdk_arch: aarch64_cortex-a53-openwrt-25.12
             release_suffix: linux-arm64
             elf_machine: 183       # EM_AARCH64
+            go_arch: arm64
 
     steps:
       # 不用 actions/checkout：直接用 HTTPS + token clone，彻底绕开 runner 的 SSH 算法不匹配问题
@@ -45,6 +47,11 @@ jobs:
           set -euo pipefail
           git config --global url."https://github.com/".insteadOf "git@github.com:"
           git clone --depth 1 https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git .
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
 
       # 从上游 release 取静态二进制，校验 sha256 + ELF 架构 + 静态链接，
       # 放到 wb2api-openwrt/files/usr/bin/wb2api 供 SDK 的 Makefile install 段使用。
@@ -122,6 +129,22 @@ jobs:
           PY
           chmod 755 wb2api-openwrt/files/usr/bin/wb2api
           ls -lh wb2api-openwrt/files/usr/bin/wb2api
+
+      # 交叉编译 webhook 桥接器（Go 静态二进制），随 wb2api 包一起分发
+      - name: Build webhook bridge
+        env:
+          GOARCH: ${{ matrix.go_arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p wb2api-openwrt/files/usr/bin
+          cd bridge
+          CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" \
+            go build -trimpath -ldflags="-s -w" \
+            -o ../wb2api-openwrt/files/usr/bin/wb2api-bridge .
+          cd ..
+          chmod 755 wb2api-openwrt/files/usr/bin/wb2api-bridge
+          ls -lh wb2api-openwrt/files/usr/bin/wb2api-bridge
+          file wb2api-openwrt/files/usr/bin/wb2api-bridge || true
 
       # 官方 SDK Docker 容器构建 .apk；action 内部用
       # cache-to/from: type=gha,mode=max 缓存镜像层，重复构建命中缓存后显著加速。

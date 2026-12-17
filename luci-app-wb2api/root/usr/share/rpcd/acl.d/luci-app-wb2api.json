@@ -8,7 +8,8 @@
 					"overview",
 					"logs",
 					"config",
-					"config_full"
+					"config_full",
+					"bridge_config"
 				]
 			},
 			"uci": [ "wb2api" ]
@@ -22,7 +23,10 @@
 					"import",
 					"service",
 					"config_save",
-					"config_save_full"
+					"config_save_full",
+					"bridge_save",
+					"bridge_service",
+					"boot_set"
 				]
 			}
 		}

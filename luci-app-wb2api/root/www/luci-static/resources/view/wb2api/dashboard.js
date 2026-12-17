@@ -8,16 +8,19 @@ var callStatus = rpc.declare({ object: 'luci.wb2api', method: 'status' });
 var callOverview = rpc.declare({ object: 'luci.wb2api', method: 'overview' });
 var callLogs = rpc.declare({ object: 'luci.wb2api', method: 'logs' });
 var callService = rpc.declare({ object: 'luci.wb2api', method: 'service', params: ['action'] });
-var callLoginStart = rpc.declare({ object: 'luci.wb2api', method: 'login_start', params: ['site'] });
-var callLoginPoll = rpc.declare({ object: 'luci.wb2api', method: 'login_poll', params: ['state'] });
-var callAddApikey = rpc.declare({ object: 'luci.wb2api', method: 'add_apikey', params: ['access_token', 'nickname', 'uid'] });
-var callImport = rpc.declare({ object: 'luci.wb2api', method: 'import', params: ['text'] });
 var callConfigFull = rpc.declare({ object: 'luci.wb2api', method: 'config_full' });
 var callConfigSaveFull = rpc.declare({
 	object: 'luci.wb2api', method: 'config_save_full',
 	params: ['listen', 'checkin_enabled', 'travel_enabled', 'keepalive_enabled',
 		'checkin_hours', 'travel_hours', 'keepalive_hours', 'alerting_enabled', 'webhook_url']
 });
+var callBridgeConfig = rpc.declare({ object: 'luci.wb2api', method: 'bridge_config' });
+var callBridgeSave = rpc.declare({
+	object: 'luci.wb2api', method: 'bridge_save',
+	params: ['type', 'app_token', 'uids', 'topic_ids', 'target_url', 'listen', 'content_type']
+});
+var callBridgeService = rpc.declare({ object: 'luci.wb2api', method: 'bridge_service', params: ['action'] });
+var callBootSet = rpc.declare({ object: 'luci.wb2api', method: 'boot_set', params: ['enabled'] });
 
 var fmt = function(v) {
 	return (v === null || v === undefined || v === '') ? '—' : Number(v).toLocaleString('zh-CN');
@@ -97,14 +100,15 @@ var STYLE = [
 	'.wb2-pill{display:inline-block;background:#1a3a2a;color:#3fb950;border-radius:10px;padding:2px 10px;font-size:12px}' +
 	'.wb2-pill.warn{background:#3a2a1a;color:#d29922}.wb2-pill.off{background:#3a1a1a;color:#f85149}' +
 	'.wb2-log{background:#0d1117;color:#8b949e;border:1px solid #30363d;border-radius:6px;padding:10px;max-height:420px;overflow:auto;font-size:12px;line-height:1.5}' +
-	'.wb2-field{margin:6px 0}.wb2-field label{display:inline-block;width:140px;color:#c9d1d9}' +
-	'.wb2-field input[type=text],.wb2-field input[type=password],.wb2-field input[type=number]{background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:4px;padding:4px 8px}' +
-	'.wb2-hint{font-size:12px;color:#8b949e;margin-left:148px}'
+	'.wb2-field{margin:6px 0}.wb2-field label{display:inline-block;width:140px;color:#c9d1d9;vertical-align:middle}' +
+	'.wb2-field input[type=text],.wb2-field input[type=password],.wb2-field input[type=number],.wb2-field select{background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:4px;padding:4px 8px}' +
+	'.wb2-hint{font-size:12px;color:#8b949e;margin-left:148px}' +
+	'.wb2-sep{border-top:1px solid #30363d;margin:14px 0 10px;padding-top:8px;color:#8b949e;font-size:12px}'
 ].join('');
 
 return view.extend({
 	load: function() {
-		return Promise.all([ callStatus(), callOverview(), callLogs(), callConfigFull() ]);
+		return Promise.all([ callStatus(), callOverview(), callLogs(), callConfigFull(), callBridgeConfig() ]);
 	},
 
 	render: function(data) {
@@ -112,6 +116,7 @@ return view.extend({
 		var overview = data[1] || {};
 		var logs = data[2] || {};
 		var cfgData = data[3] || {};
+		var bridge = data[4] || {};
 		var cfg = cfgData.config || {};
 
 		var tabs = [
@@ -133,11 +138,9 @@ return view.extend({
 			panes[t.id] = E('div', { 'class': 'wb2-pane', 'style': i === 0 ? '' : 'display:none' });
 		});
 
-		/* pane 1: status */
+		/* pane 1 */
 		var runBtn = E('button', { 'class': 'btn cbi-button-apply', 'id': 'wb2-run-btn' }, [ '—' ]);
-		runBtn.onclick = function() {
-			doService(runBtn.getAttribute('data-running') === '1' ? 'stop' : 'start');
-		};
+		runBtn.onclick = function() { doService(runBtn.getAttribute('data-running') === '1' ? 'stop' : 'start'); };
 		var statusCards = E('div', { 'class': 'wb2-grid' }, [
 			statCard(_('运行状态'), '—', ''),
 			statCard(_('监听地址'), status.listen || '—', ''),
@@ -148,13 +151,9 @@ return view.extend({
 		statusCards.children[1].querySelector('.wb2-sub').id = 'wb2-auth';
 		statusCards.children[2].querySelector('.wb2-value').id = 'wb2-pool';
 		statusCards.children[2].querySelector('.wb2-sub').id = 'wb2-pool-detail';
-		var actions = E('div', { 'class': 'wb2-actions' }, [
-			runBtn,
-			E('button', { 'class': 'btn cbi-button-action', 'click': openAddModal }, [ _('添加账号') ]),
-			E('button', { 'class': 'btn', 'click': openPanel }, [ _('访问 Web 面板') ])
-		]);
 		panes.status.appendChild(E('div', { 'class': 'cbi-section' }, [
-			E('h3', {}, [ _('服务状态') ]), statusCards, actions
+			E('h3', {}, [ _('服务状态') ]), statusCards,
+			E('div', { 'class': 'wb2-actions' }, [ runBtn, E('button', { 'class': 'btn', 'click': openPanel }, [ _('访问 Web 面板') ]) ])
 		]));
 
 		var setToggle = E('a', { 'href': 'javascript:void(0)', 'class': 'wb2-set-toggle' }, [ '▸ ' + _('设置') ]);
@@ -165,9 +164,9 @@ return view.extend({
 			setToggle.textContent = (open ? '▾ ' : '▸ ') + _('设置');
 		};
 		panes.status.appendChild(E('div', { 'class': 'cbi-section' }, [ setToggle, setBody ]));
-		buildSettings(setBody, cfg, cfgData.error);
+		buildSettings(setBody, cfg, cfgData.error, status, bridge, bridge.error);
 
-		/* pane 2: credits */
+		/* pane 2 */
 		var poolCards = E('div', { 'class': 'wb2-grid' }, [
 			statCard(_('账号池状态'), '—', ''), statCard(_('当前可用积分'), '—', '')
 		]);
@@ -184,16 +183,14 @@ return view.extend({
 		realmCards.children[1].querySelector('.wb2-sub').id = 'wb2-credit-global-sub';
 		var poolTags = E('div', { 'class': 'wb2-pool-tags', 'id': 'wb2-pool-tags' });
 		var accTable = E('table', { 'class': 'wb2-table', 'id': 'wb2-accounts' }, [
-			E('tr', {}, [
-				E('th', {}, [_('账号')]), E('th', {}, [_('状态')]), E('th', {}, [_('积分')]),
-				E('th', {}, [_('成功/失败')]), E('th', {}, [_('在途')]), E('th', {}, [_('用量')])
-			])
+			E('tr', {}, [ E('th', {}, [_('账号')]), E('th', {}, [_('状态')]), E('th', {}, [_('积分')]),
+				E('th', {}, [_('成功/失败')]), E('th', {}, [_('在途')]), E('th', {}, [_('用量')]) ])
 		]);
 		panes.credits.appendChild(E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('账号池与积分') ]), poolCards, poolTags, realmCards, accTable
 		]));
 
-		/* pane 3: logs */
+		/* pane 3 */
 		var logBox = E('pre', { 'id': 'wb2-logs', 'class': 'wb2-log' }, [ _('加载中…') ]);
 		panes.logs.appendChild(E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('运行日志') ]),
@@ -203,8 +200,7 @@ return view.extend({
 		var view = E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, [ _('WorkBuddy2API 网关') ]),
 			E('div', { 'class': 'cbi-map-descr' }, [ _('服务状态 / 积分概览 / 运行日志') ]),
-			tabBar, panes.status, panes.credits, panes.logs,
-			buildAddModal()
+			tabBar, panes.status, panes.credits, panes.logs
 		]);
 		view.appendChild(E('style', {}, [ STYLE ]));
 
@@ -216,9 +212,7 @@ return view.extend({
 		var self = this;
 		self.pollId = poll.add(function() {
 			Promise.all([ callStatus(), callOverview(), callLogs() ]).then(function(d) {
-				renderStatus(d[0] || {});
-				renderOverview(d[1] || {});
-				renderLogs(d[2] || {});
+				renderStatus(d[0] || {}); renderOverview(d[1] || {}); renderLogs(d[2] || {});
 			});
 		}, 5);
 		this.onremove = function() { poll.remove(self.pollId); };
@@ -242,12 +236,6 @@ function renderStatus(d) {
 	}
 	var auth = document.getElementById('wb2-auth');
 	if (auth) auth.textContent = d.auth_required ? _('已启用 API 密钥鉴权') : _('未设置密钥');
-	if (d.pool) {
-		var p = document.getElementById('wb2-pool');
-		var pd = document.getElementById('wb2-pool-detail');
-		if (p) p.textContent = fmt(d.pool.total) + _(' 个账号');
-		if (pd) pd.textContent = _('可用 ') + fmt(d.pool.healthy) + ' · ' + _('冷却 ') + fmt(d.pool.cooling) + ' · ' + _('暂停 ') + fmt(d.pool.paused) + ' · ' + _('禁用 ') + fmt(d.pool.disabled);
-	}
 }
 
 function renderOverview(d) {
@@ -332,15 +320,30 @@ function openPanel() {
 	});
 }
 
-function buildSettings(host, cfg, err) {
+function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 	var sched = cfg.schedule || {};
 	var alert = cfg.alerting || {};
+
+	/* 开机自启 */
+	var bootCb = E('input', { 'type': 'checkbox', 'checked': status.enabled === true || status.enabled === '1' });
+	var bootMsg = E('span', { 'class': 'wb2-sub' });
+	bootCb.onchange = function() {
+		callBootSet(bootCb.checked ? '1' : '0').then(function(d) {
+			bootMsg.textContent = (d && d.error) || (bootCb.checked ? _('已开启开机自启') : _('已关闭开机自启'));
+		});
+	};
+	host.appendChild(E('div', { 'class': 'wb2-sep' }, [ _('启动设置') ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ bootCb, ' ' + _('开机自动启动网关'), bootMsg ]));
+
+	/* 服务参数 */
+	host.appendChild(E('div', { 'class': 'wb2-sep' }, [ _('服务参数（保存后热生效，改端口需重启）') ]));
 	var pm = String(cfg.listen || '0.0.0.0:7863').match(/:(\d+)$/);
 	var port = pm ? pm[1] : '7863';
 	var listenHost = String(cfg.listen || '0.0.0.0:7863').split(':')[0];
 	var hostInput = E('input', { 'type': 'text', 'value': listenHost, 'style': 'width:130px' });
 	var portInput = E('input', { 'type': 'number', 'value': port, 'min': '1', 'max': '65535', 'style': 'width:90px' });
 	var msg = E('span', { 'class': 'wb2-sub' });
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('监听地址') ]), hostInput, ':', portInput ]));
 
 	function toggle(label, key, hoursKey, defHours) {
 		var cb = E('input', { 'type': 'checkbox', 'checked': sched[key] === true });
@@ -357,117 +360,67 @@ function buildSettings(host, cfg, err) {
 	var ci = toggle(_('自动签到'), 'checkin_enabled', 'checkin_hours', [9, 21]);
 	var tr = toggle(_('旅行'), 'travel_enabled', 'travel_hours', [9, 21]);
 	var ka = toggle(_('保活'), 'keepalive_enabled', 'keepalive_hours', [22]);
-	var alertCb = E('input', { 'type': 'checkbox', 'checked': alert.enabled === true });
-	var webhook = E('input', { 'type': 'text', 'value': alert.webhook_url || '', 'style': 'width:360px', 'placeholder': 'https://...' });
-
-	var saveBtn = E('button', { 'class': 'btn cbi-button-apply' }, [ _('保存设置') ]);
+	host.appendChild(ci.node);
+	host.appendChild(tr.node);
+	host.appendChild(ka.node);
+	var saveBtn = E('button', { 'class': 'btn cbi-button-apply' }, [ _('保存服务参数') ]);
 	saveBtn.onclick = function() {
 		msg.textContent = _('保存中…');
 		var h = hostInput.value.trim() || '0.0.0.0';
 		var pt = portInput.value.trim();
 		if (!/^\d+$/.test(pt) || +pt < 1 || +pt > 65535) { msg.textContent = _('端口无效'); return; }
 		var a = ci.vals(), b = tr.vals(), c = ka.vals();
-		callConfigSaveFull(h + ':' + pt, a[0], b[0], c[0], a[1], b[1], c[1], alertCb.checked ? '1' : '0', webhook.value.trim())
+		callConfigSaveFull(h + ':' + pt, a[0], b[0], c[0], a[1], b[1], c[1], alert.enabled ? '1' : '0', alert.webhook_url || '')
 			.then(function(d) { msg.textContent = (d && d.error) || (d && d.message || _('已保存')); });
 	};
-
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('监听地址') ]), hostInput, ':', portInput ]));
-	host.appendChild(E('div', { 'class': 'wb2-hint', 'style': 'margin:2px 0 12px 148px' }, [ _('改端口需重启进程；保存后到服务状态点重启。') ]));
-	host.appendChild(ci.node);
-	host.appendChild(tr.node);
-	host.appendChild(ka.node);
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ alertCb, ' ' + _('启用提醒推送') ]));
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('Webhook URL') ]), webhook ]));
-	host.appendChild(E('div', { 'class': 'wb2-hint', 'style': 'margin:2px 0 12px 148px' }, [
-		_('网关发通用 JSON（event/message/snapshot）；企微/飞书/wxpusher 需格式转换桥接，勿直接填原生 API 地址。')
-	]));
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ saveBtn, msg ]));
-	if (err) host.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('配置读取失败：') + err ]));
-}
 
-function setMsg(text, ok) {
-	var el = document.getElementById('wb2-add-msg');
-	if (!el) return;
-	el.textContent = text || '';
-	el.className = 'wb2-sub ' + (ok === true ? 'wb2-ok' : ok === false ? 'wb2-err' : '');
-}
-
-function buildAddModal() {
-	var siteCn = E('input', { 'type': 'radio', 'name': 'wb2-site', 'value': 'cn', 'checked': true });
-	var siteIntl = E('input', { 'type': 'radio', 'name': 'wb2-site', 'value': 'intl' });
-	var link = E('a', { 'id': 'wb2-login-link', 'href': '#', 'target': '_blank', 'style': 'display:none' }, [ _('打开授权页') ]);
-	var impText = E('textarea', { 'id': 'wb2-import-text', 'rows': 7, 'style': 'width:100%;background:#0d1117;color:#c9d1d9;border:1px solid #30363d' });
-	var keyInput = E('input', { 'type': 'text', 'id': 'wb2-key', 'style': 'width:100%', 'placeholder': 'ck_...' });
-	var nickInput = E('input', { 'type': 'text', 'id': 'wb2-key-nick' });
-	var msg = E('div', { 'id': 'wb2-add-msg', 'class': 'wb2-sub' });
-
-	var paneBrowser = E('div', { 'data-pane': 'browser' }, [
-		E('p', {}, [ _('站点：'), siteCn, _('国内版 CN'), siteIntl, _('国际版 Global') ]),
-		E('p', {}, [
-			E('button', { 'class': 'btn cbi-button-apply', 'click': function() {
-				var site = document.querySelector('input[name=wb2-site]:checked').value;
-				setMsg(_('正在获取授权链接…'), null);
-				callLoginStart(site).then(function(d) {
-					if (!d || d.error || !d.url) { setMsg((d && d.error) || _('获取失败'), false); return; }
-					link.href = d.url; link.style.display = 'inline';
-					setMsg(_('授权链接已生成，请在浏览器完成登录。'), true);
-					window.open(d.url, '_blank');
-					var n = 0;
-					var timer = setInterval(function() {
-						callLoginPoll(d.state).then(function(r) {
-							n++;
-							if (!r || r.error) { setMsg(r && r.error || _('轮询失败'), false); clearInterval(timer); return; }
-							if (r.done) { setMsg(_('账号已添加：') + (r.uid || ''), true); clearInterval(timer); refreshLogs(); }
-							else if (r.fatal) { setMsg(r.message || _('登录被拒绝'), false); clearInterval(timer); }
-							else if (r.message) setMsg(r.message, null);
-							if (n > 300) clearInterval(timer);
-						});
-					}, 3000);
-				});
-			} }, [ _('获取授权链接') ]), link
-		])
+	/* Webhook 桥接 */
+	host.appendChild(E('div', { 'class': 'wb2-sep' }, [ _('提醒推送 Webhook 桥接') ]));
+	host.appendChild(E('div', { 'class': 'wb2-hint', 'style': 'margin:0 0 10px 0' }, [
+		_('网关只发通用 JSON；桥接器转成 wxpusher 等平台格式。保存后网关 webhook 自动指向本机桥接器。')
+	]));
+	var bType = E('select', { 'style': 'width:140px' }, [
+		E('option', { 'value': 'wxpusher' }, [ 'wxpusher' ]),
+		E('option', { 'value': 'raw' }, [ _('原样透传') ])
 	]);
-	var paneJson = E('div', { 'data-pane': 'json', 'style': 'display:none' }, [
-		E('p', {}, [ _('粘贴面板导出的账号 JSON：') ]), impText,
-		E('p', {}, [ E('button', { 'class': 'btn cbi-button-apply', 'click': function() {
-			setMsg(_('正在导入…'), null);
-			callImport(impText.value).then(function(d) { setMsg((d && d.error) || _('导入请求已提交'), d && d.error ? false : true); });
-		} }, [ _('导入') ]) ])
+	bType.value = bridge.type || 'wxpusher';
+	var bListen = E('input', { 'type': 'text', 'value': bridge.listen || '127.0.0.1:7891', 'style': 'width:150px' });
+	var bApp = E('input', { 'type': 'password', 'value': bridge.app_token || '', 'style': 'width:260px', 'placeholder': 'AT_xxx' });
+	var bUids = E('input', { 'type': 'text', 'value': bridge.uids || '', 'style': 'width:260px', 'placeholder': 'UID_1,UID_2' });
+	var bTopics = E('input', { 'type': 'text', 'value': bridge.topic_ids || '', 'style': 'width:150px', 'placeholder': '123,456' });
+	var bTarget = E('input', { 'type': 'text', 'value': bridge.target_url || '', 'style': 'width:300px', 'placeholder': 'https://...' });
+	var bCt = E('select', {}, [
+		E('option', { 'value': '1' }, [ _('文字') ]), E('option', { 'value': '2' }, [ _('HTML') ]), E('option', { 'value': '3' }, [ 'Markdown' ])
 	]);
-	var paneKey = E('div', { 'data-pane': 'apikey', 'style': 'display:none' }, [
-		E('p', {}, [ _('静态 API Key（ck_ / pt_ 前缀）：') ]), keyInput,
-		E('p', {}, [ _('备注（可选）'), nickInput ]),
-		E('p', {}, [ E('button', { 'class': 'btn cbi-button-apply', 'click': function() {
-			setMsg(_('正在验证…'), null);
-			callAddApikey(keyInput.value, nickInput.value, '').then(function(d) {
-				setMsg((d && d.error) || _('已添加 ') + (d && d.uid || ''), d && d.error ? false : true);
-			});
-		} }, [ _('添加') ]) ])
-	]);
-
-	var tabBrowser = E('a', { 'href': 'javascript:void(0)', 'class': 'wb2-tab active' }, [ _('浏览器登录') ]);
-	var tabJson = E('a', { 'href': 'javascript:void(0)', 'class': 'wb2-tab' }, [ _('导入 JSON') ]);
-	var tabKey = E('a', { 'href': 'javascript:void(0)', 'class': 'wb2-tab' }, [ _('API Key') ]);
-	var panes = { browser: paneBrowser, json: paneJson, apikey: paneKey };
-	var tabs = [ [tabBrowser, paneBrowser], [tabJson, paneJson], [tabKey, paneKey] ];
-	tabs.forEach(function(pair) {
-		pair[0].onclick = function() {
-			tabs.forEach(function(p) { p[0].classList.remove('active'); p[1].style.display = 'none'; });
-			pair[0].classList.add('active'); pair[1].style.display = 'block';
-		};
-	});
-
-	return E('div', { 'id': 'wb2-add-modal', 'style': 'display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:99' }, [
-		E('div', { 'style': 'background:#161b22;color:#c9d1d9;max-width:640px;margin:6% auto;padding:18px;border-radius:8px;border:1px solid #30363d' }, [
-			E('div', { 'style': 'float:right' }, [ E('a', { 'href': 'javascript:void(0)', 'click': function() { document.getElementById('wb2-add-modal').style.display = 'none'; } }, [ '✕' ]) ]),
-			E('h3', {}, [ _('添加账号') ]),
-			E('div', { 'class': 'wb2-tabs' }, [ tabBrowser, tabJson, tabKey ]),
-			paneBrowser, paneJson, paneKey, msg
-		])
-	]);
-}
-
-function openAddModal() {
-	var m = document.getElementById('wb2-add-modal');
-	if (m) m.style.display = 'block';
+	bCt.value = bridge.content_type || '2';
+	var bMsg = E('span', { 'class': 'wb2-sub' });
+	var bState = E('span', { 'class': 'wb2-sub' }, [ bridge.running ? _('（运行中）') : _('（未运行）') ]);
+	var bSave = E('button', { 'class': 'btn cbi-button-apply' }, [ _('保存桥接配置') ]);
+	bSave.onclick = function() {
+		bMsg.textContent = _('保存中…');
+		callBridgeSave(bType.value, bApp.value.trim(), bUids.value.trim(), bTopics.value.trim(), bTarget.value.trim(), bListen.value.trim(), bCt.value)
+			.then(function(d) { bMsg.textContent = (d && d.error) || (d && d.message || _('已保存')); });
+	};
+	var bSvc = E('button', { 'class': 'btn', 'id': 'wb2-bridge-btn' }, [ bridge.running ? _('停止桥接器') : _('启动桥接器') ]);
+	bSvc.setAttribute('data-running', bridge.running ? '1' : '0');
+	bSvc.onclick = function() {
+		var running = bSvc.getAttribute('data-running') === '1';
+		callBridgeService(running ? 'stop' : 'start').then(function(d) {
+			bSvc.textContent = d && d.running ? _('停止桥接器') : _('启动桥接器');
+			bSvc.setAttribute('data-running', d && d.running ? '1' : '0');
+			bMsg.textContent = (d && d.error) || _('操作完成');
+		});
+	};
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('类型') ]), bType ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('监听地址') ]), bListen ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('appToken') ]), bApp ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('UID 列表') ]), bUids, E('span', { 'class': 'wb2-hint' }, [ _('逗号分隔') ]) ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('主题 ID') ]), bTopics, E('span', { 'class': 'wb2-hint' }, [ _('逗号分隔，可选') ]) ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('内容类型') ]), bCt ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('透传 URL') ]), bTarget ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ bSave, bSvc, bState ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ bMsg ]));
+	if (err) host.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('网关配置读取失败：') + err ]));
+	if (bridgeErr) host.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('桥接配置读取失败：') + bridgeErr ]));
 }

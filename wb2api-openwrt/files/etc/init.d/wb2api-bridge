@@ -1,0 +1,78 @@
+#!/bin/sh /etc/rc.common
+# OpenWrt init script for wb2api webhook bridge.
+# 默认不启用；配置好 app_token/uids 后由 LuCI 面板启动。
+
+USE_PROCD=1
+START=96
+STOP=14
+
+CONFIG_FILE=/etc/wb2api/bridge.json
+BIN=/usr/bin/wb2api-bridge
+
+generate_config() {
+	# 从 UCI wb2api-bridge 生成 Go 程序读取的 JSON 配置
+	local type app_token uids topic_ids target_url listen content_type
+	config_load wb2api-bridge
+	config_get type main type 'wxpusher'
+	config_get app_token main app_token ''
+	config_get uids main uids ''
+	config_get topic_ids main topic_ids ''
+	config_get target_url main target_url ''
+	config_get listen main listen '127.0.0.1:7891'
+	config_get content_type main content_type '2'
+
+	mkdir -p /etc/wb2api
+	{
+		printf '{\n'
+		printf '  "listen": "%s",\n' "$listen"
+		printf '  "type": "%s",\n' "$type"
+		printf '  "app_token": "%s",\n' "$app_token"
+		printf '  "content_type": %s,\n' "$content_type"
+		printf '  "target_url": "%s",\n' "$target_url"
+		# uids: 逗号分隔 -> JSON 数组
+		printf '  "uids": ['
+		first=1
+		oldifs=$IFS; IFS=','
+		for u in $uids; do
+			u=$(echo "$u" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+			[ -z "$u" ] && continue
+			[ $first -eq 1 ] || printf ', '
+			printf '"%s"' "$u"
+			first=0
+		done
+		IFS=$oldifs
+		printf '],\n'
+		# topic_ids: 逗号分隔数字 -> JSON 数组
+		printf '  "topic_ids": ['
+		first=1
+		oldifs=$IFS; IFS=','
+		for t in $topic_ids; do
+			t=$(echo "$t" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+			case "$t" in ''|*[!0-9]*) continue;; esac
+			[ $first -eq 1 ] || printf ', '
+			printf '%s' "$t"
+			first=0
+		done
+		IFS=$oldifs
+		printf ']\n'
+		printf '}\n'
+	} > "$CONFIG_FILE"
+	chmod 600 "$CONFIG_FILE"
+}
+
+start_service() {
+	[ -x "$BIN" ] || return 1
+	generate_config
+
+	procd_open_instance
+	procd_set_param command "$BIN" "$CONFIG_FILE"
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 0
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+reload_service() {
+	generate_config
+	restart
+}

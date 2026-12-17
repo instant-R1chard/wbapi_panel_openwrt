@@ -306,6 +306,98 @@ function cmdConfigSaveFull(args) {
 	return { ok: true, message: "配置已保存并热生效" };
 }
 
+/* ---------------- webhook bridge ---------------- */
+const BRIDGE_INIT = "/etc/init.d/wb2api-bridge";
+
+function bridgeRunning() {
+	return trimStr(execOutput("pidof wb2api-bridge >/dev/null 2>&1 && echo 1 || echo 0")) == "1";
+}
+
+function cmdBridgeConfig() {
+	let uci = cursor();
+	uci.load("wb2api-bridge");
+	let t = trimStr(uci.get("wb2api-bridge", "main", "type")) || "wxpusher";
+	let app = trimStr(uci.get("wb2api-bridge", "main", "app_token"));
+	let uids = trimStr(uci.get("wb2api-bridge", "main", "uids"));
+	let topics = trimStr(uci.get("wb2api-bridge", "main", "topic_ids"));
+	let target = trimStr(uci.get("wb2api-bridge", "main", "target_url"));
+	let listen = trimStr(uci.get("wb2api-bridge", "main", "listen")) || "127.0.0.1:7891";
+	let ct = trimStr(uci.get("wb2api-bridge", "main", "content_type")) || "2";
+	return {
+		ok: true,
+		type: t,
+		app_token: app,
+		uids: uids,
+		topic_ids: topics,
+		target_url: target,
+		listen: listen,
+		content_type: ct,
+		running: bridgeRunning()
+	};
+}
+
+function cmdBridgeSave(args) {
+	let t = trimStr(args.type) || "wxpusher";
+	if (t != "wxpusher" && t != "raw") return { error: "桥接类型只能是 wxpusher 或 raw" };
+	let app = trimStr(args.app_token);
+	let uids = trimStr(args.uids);
+	let topics = trimStr(args.topic_ids);
+	let target = trimStr(args.target_url);
+	let listen = trimStr(args.listen) || "127.0.0.1:7891";
+	if (!match(listen, /^[^:]+:\d+$/)) return { error: "桥接监听地址格式应为 地址:端口" };
+	let ct = trimStr(args.content_type) || "2";
+	if (t == "wxpusher") {
+		if (app == "") return { error: "wxpusher appToken 不能为空" };
+		if (uids == "" && topics == "") return { error: "请填写 uids 或 topic_ids" };
+	}
+	if (t == "raw" && target == "") return { error: "raw 模式需要 target_url" };
+
+	let uci = cursor();
+	uci.load("wb2api-bridge");
+	uci.set("wb2api-bridge", "main", "type", t);
+	uci.set("wb2api-bridge", "main", "app_token", app);
+	uci.set("wb2api-bridge", "main", "uids", uids);
+	uci.set("wb2api-bridge", "main", "topic_ids", topics);
+	uci.set("wb2api-bridge", "main", "target_url", target);
+	uci.set("wb2api-bridge", "main", "listen", listen);
+	uci.set("wb2api-bridge", "main", "content_type", ct);
+	uci.commit("wb2api-bridge");
+
+	// 生成 JSON 配置并按需重启桥接器
+	execOutput(sprintf("%s reload >/dev/null 2>&1", BRIDGE_INIT));
+
+	// 把网关的 alerting.webhook_url 指向本机桥接器
+	let cur = panelApi("GET", "/config", null);
+	if (cur && !cur.error && type(cur) == "object") {
+		let alert = cur.alerting ?? {};
+		alert.webhook_url = "http://127.0.0.1:" + listen.split(":")[1] + "/bridge";
+		alert.enabled = true;
+		cur.alerting = alert;
+		panelApi("POST", "/config", sprintf("%J", cur));
+	}
+
+	return { ok: true, running: bridgeRunning(), message: "桥接配置已保存" };
+}
+
+function cmdBridgeService(args) {
+	let action = args.action || "";
+	if (action != "start" && action != "stop" && action != "restart")
+		return { error: "非法操作" };
+	execOutput(sprintf("%s %s >/dev/null 2>&1", BRIDGE_INIT, action));
+	return { ok: true, action: action, running: bridgeRunning() };
+}
+
+/* 开机自启：OpenWrt 标准 procd enable/disable（rc.d 软链） */
+function cmdBootSet(args) {
+	let en = args.enabled === "1" || args.enabled === true ? "1" : "0";
+	execOutput(sprintf("/etc/init.d/wb2api %s >/dev/null 2>&1", en == "1" ? "enable" : "disable"));
+	let uci = cursor();
+	uci.load("wb2api");
+	uci.set("wb2api", "main", "enabled", en);
+	uci.commit("wb2api");
+	return { ok: true, enabled: en };
+}
+
 const METHODS = {
 	status: cmdStatus,
 	overview: cmdOverview,
@@ -318,7 +410,11 @@ const METHODS = {
 	config: cmdConfig,
 	config_save: cmdConfigSave,
 	config_full: cmdConfigFull,
-	config_save_full: cmdConfigSaveFull
+	config_save_full: cmdConfigSaveFull,
+	bridge_config: cmdBridgeConfig,
+	bridge_save: cmdBridgeSave,
+	bridge_service: cmdBridgeService,
+	boot_set: cmdBootSet
 };
 
 const SIGNATURES = {
@@ -337,7 +433,11 @@ const SIGNATURES = {
 		listen: "String", checkin_enabled: "String", travel_enabled: "String", keepalive_enabled: "String",
 		checkin_hours: "String", travel_hours: "String", keepalive_hours: "String",
 		alerting_enabled: "String", webhook_url: "String"
-	}
+	},
+	bridge_config: {},
+	bridge_save: { type: "String", app_token: "String", uids: "String", topic_ids: "String", target_url: "String", listen: "String", content_type: "String" },
+	bridge_service: { action: "String" },
+	boot_set: { enabled: "String" }
 };
 
 let argv = ARGV;
