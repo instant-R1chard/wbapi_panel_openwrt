@@ -45,7 +45,17 @@ LU="$WORK/luci-root"
 mkdir -p "$LU"
 cp -a luci-app-wb2api/root/. "$LU/"
 
-# ---------- 3. 生成 OpenWrt 标准维护脚本 ----------
+# ---------- 3. 生成 OpenWrt apk 文件清单（lib/apk/packages/<pkg>.list） ----------
+# SDK 用 find . -type f,l -printf "/%P\n" | sort 生成；缺它不影响安装，但为完全等价补上。
+gen_filelist() {
+  local root="$1" pkg="$2"
+  mkdir -p "$root/lib/apk/packages"
+  (cd "$root" && find . -type f,l -printf '/%P\n' | sort) > "$root/lib/apk/packages/$pkg.list"
+}
+gen_filelist "$WB" wb2api
+gen_filelist "$LU" luci-app-wb2api
+
+# ---------- 4. 生成 OpenWrt 标准维护脚本 ----------
 # 与 SDK 生成的 post-install/post-upgrade/pre-deinstall 等价。
 gen_scripts() {
   local dir="$1" pkgname="$2"
@@ -83,7 +93,7 @@ EOF
 gen_scripts "$WB" wb2api
 gen_scripts "$LU" luci-app-wb2api
 
-# ---------- 4. 在 alpine 容器里用 apk mkpkg 打包 ----------
+# ---------- 5. 在 alpine 容器里用 apk mkpkg 打包 ----------
 # 挂载工作目录到 /work，用 alpine 自带的 apk-tools v3。
 docker run --rm -v "$ROOT:/work" -w /work alpine:edge sh -c '
   set -e
@@ -128,13 +138,13 @@ docker run --rm -v "$ROOT:/work" -w /work alpine:edge sh -c '
   ls -lh dist-fast/*.apk
 ' sh "$APK_ARCH"
 
-# ---------- 5. CA 包：从 OpenWrt 官方源下载（noarch，通用） ----------
+# ---------- 6. CA 包：从 OpenWrt 官方源下载（noarch，通用） ----------
 BASE="https://downloads.openwrt.org/releases/25.12.1/packages/$ARCH/base"
 for p in ca-certificates-20260816-r2.apk ca-bundle-20260816-r2.apk; do
   curl -fsSL --max-time 60 "$BASE/$p" -o "dist-fast/$p"
 done
 
-# ---------- 6. install.sh + 校验 ----------
+# ---------- 7. install.sh + 校验 ----------
 cp install.sh dist-fast/install.sh
 chmod 755 dist-fast/install.sh
 (cd dist-fast && sha256sum *.apk > sha256sums.txt)
