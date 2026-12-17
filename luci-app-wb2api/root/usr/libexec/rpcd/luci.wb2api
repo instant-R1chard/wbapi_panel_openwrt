@@ -366,6 +366,16 @@ function cmdBridgeSave(args) {
 	let target = trimStr(args.target_url);
 	let listen = trimStr(args.listen) || "127.0.0.1:7891";
 	if (!match(listen, /^[^:]+:\d+$/)) return { error: "桥接监听地址格式应为 地址:端口" };
+	// 桥接器不能与网关抢同一端口（典型误填：把网关的 7863 填到这里），
+	// 否则桥接器 bind 失败、反复重启，webhook 也指向自己。
+	let bport = match(listen, /:(\d+)$/);
+	bport = bport ? bport[1] : "7891";
+	let gwcfg = readConfig() ?? {};
+	let gwlisten = gwcfg.listen || "0.0.0.0:7863";
+	let gm = match(gwlisten, /:(\d+)$/);
+	let gport = gm ? gm[1] : "7863";
+	if (bport == gport)
+		return { error: "桥接器端口 " + bport + " 与网关端口相同，会冲突。请把桥接器监听地址改成别的端口，如 127.0.0.1:7891（网关是 " + gport + "）" };
 	let ct = trimStr(args.content_type) || "2";
 	// 复选推送类型：只接受 checkin/travel/keepalive/activity，逗号分隔；空=全部
 	let nt = "";

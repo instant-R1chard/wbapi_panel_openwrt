@@ -448,7 +448,7 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 		});
 	};
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('类型') ]), bType ]));
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('监听地址') ]), bListen ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('桥接监听') ]), bListen, E('span', { 'class': 'wb2-hint' }, [ _('桥接器自己的端口，默认 7891；切勿填网关端口（网关另在服务参数设置）') ]) ]));
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('appToken') ]), bApp ]));
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('UID 列表') ]), bUids, E('span', { 'class': 'wb2-hint' }, [ _('逗号分隔') ]) ]));
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('主题 ID') ]), bTopics, E('span', { 'class': 'wb2-hint' }, [ _('逗号分隔，可选') ]) ]));
