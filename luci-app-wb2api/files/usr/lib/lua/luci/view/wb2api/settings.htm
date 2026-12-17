@@ -1,0 +1,73 @@
+<%+header%>
+<div class="cbi-map">
+	<h2><a href="<%=luci.dispatcher.build_url('admin/services/wb2api')%>"><%:WorkBuddy2API 网关%></a> · <%:设置%></h2>
+	<div class="cbi-map-descr"><%:监听地址与 API 密钥保存在 /etc/wb2api/config.json；保存后可选择立即重启生效。%></div>
+
+	<div class="cbi-section">
+		<h3><%:服务%></h3>
+		<table class="cbi-section-table">
+			<tr><td width="30%"><%:开机启用%></td><td><input type="checkbox" id="wb2-enabled" checked /></td></tr>
+			<tr><td><%:当前状态%></td><td id="wb2-state">—</td></tr>
+			<tr><td><%:数据目录%></td><td id="wb2-dirs" class="cbi-value-description"></td></tr>
+		</table>
+	</div>
+
+	<div class="cbi-section">
+		<h3><%:监听地址与 API 密钥%></h3>
+		<table class="cbi-section-table">
+			<tr>
+				<td width="30%"><%:监听地址%></td>
+				<td><input type="text" id="wb2-listen" style="width:280px" placeholder="0.0.0.0:7863" />
+					<div class="cbi-value-description"><%:改完需要重启进程；0.0.0.0 允许局域网访问 Web 面板。%></div></td>
+			</tr>
+			<tr>
+				<td><%:API 密钥%></td>
+				<td><input type="password" id="wb2-key" style="width:280px" autocomplete="new-password" />
+					<input type="button" class="cbi-button" id="wb2-show" value="<%:显示%>" />
+					<div class="cbi-value-description"><%:留空表示不鉴权（仅限本机/私网）。修改后立即生效。%></div></td>
+			</tr>
+			<tr><td><%:保存后操作%></td><td><label><input type="checkbox" id="wb2-restart" checked /> <%:重启服务使配置生效%></label></td></tr>
+		</table>
+		<div style="margin-top:10px">
+			<input type="button" class="cbi-button cbi-button-apply" id="wb2-save" value="<%:保存%>" />
+			<span id="wb2-msg"></span>
+		</div>
+	</div>
+</div>
+
+<script type="text/javascript">//<![CDATA[
+(function(){
+	var API = '<%=luci.dispatcher.build_url("admin/services/wb2api/api")%>';
+	function $(id){ return document.getElementById(id); }
+	function get(p, cb){ XHR.get(API + p, null, function(x,d){ cb(d||{}); }); }
+	function post(p, data, cb){ XHR.post(API + p, data, function(x,d){ cb(d||{}); }); }
+	function say(t, ok){ var e=$('wb2-msg'); e.textContent=t||''; e.style.color = ok===true?'#2a8':ok===false?'#d33':''; }
+
+	get('/config', function(d){
+		if(d.error){ say(d.error, false); return; }
+		$('wb2-listen').value = d.listen || '';
+		$('wb2-key').value = d.api_key || '';
+		$('wb2-enabled').checked = !!d.enabled;
+		$('wb2-state').textContent = d.running ? '<%:运行中%>' : '<%:已停止%>';
+		$('wb2-dirs').textContent = 'auths: ' + (d.auth_dir||'') + ' · state: ' + (d.state_file||'');
+	});
+	$('wb2-show').onclick = function(){
+		var e = $('wb2-key');
+		e.type = e.type === 'password' ? 'text' : 'password';
+		this.value = e.type === 'password' ? '<%:显示%>' : '<%:隐藏%>';
+	};
+	$('wb2-save').onclick = function(){
+		say('<%:保存中…%>', null);
+		post('/config_save', {
+			listen: $('wb2-listen').value,
+			api_key: $('wb2-key').value,
+			enabled: $('wb2-enabled').checked ? '1' : '0',
+			restart: $('wb2-restart').checked ? '1' : '0'
+		}, function(d){
+			if(d.error){ say(d.error, false); return; }
+			say(d.message + (d.running ? '（<%:运行中%>）' : '（<%:已停止%>）'), true);
+		});
+	};
+})();
+//]]></script>
+<%+footer%>

@@ -1,0 +1,4 @@
+config wb2api 'main'
+	option enabled '1'
+	option listen '0.0.0.0:7863'
+	option api_key ''

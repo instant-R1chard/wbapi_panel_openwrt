@@ -1,0 +1,250 @@
+<%+header%>
+<div class="cbi-map" id="wb2api-app">
+	<h2><a href="<%=luci.dispatcher.build_url('admin/services/wb2api')%>"><%:WorkBuddy2API 网关%></a></h2>
+	<div class="cbi-map-descr"><%:OpenWrt LuCI 控制台 · 服务状态 / 积分 / 账号池 / 日志%></div>
+
+	<div class="cbi-section">
+		<h3><%:服务状态%></h3>
+		<div class="wb2-grid">
+			<div class="wb2-card">
+				<div class="wb2-label"><%:运行状态%></div>
+				<div class="wb2-value" id="wb2-run">—</div>
+				<div class="wb2-sub" id="wb2-ver"></div>
+			</div>
+			<div class="wb2-card">
+				<div class="wb2-label"><%:监听地址%></div>
+				<div class="wb2-value wb2-small" id="wb2-listen">—</div>
+				<div class="wb2-sub" id="wb2-auth"></div>
+			</div>
+			<div class="wb2-card">
+				<div class="wb2-label"><%:账号池%></div>
+				<div class="wb2-value" id="wb2-pool">—</div>
+				<div class="wb2-sub" id="wb2-pool-detail"></div>
+			</div>
+		</div>
+		<div class="wb2-actions">
+			<input type="button" class="cbi-button cbi-button-apply" value="<%:启动%>" data-action="start" />
+			<input type="button" class="cbi-button cbi-button-neutral" value="<%:停止%>" data-action="stop" />
+			<input type="button" class="cbi-button cbi-button-neutral" value="<%:重启%>" data-action="restart" />
+			<input type="button" class="cbi-button cbi-button-action" id="wb2-add" value="<%:添加账号%>" />
+			<input type="button" class="cbi-button" id="wb2-panel" value="<%:访问 Web 面板%>" />
+			<input type="button" class="cbi-button" id="wb2-refresh" value="<%:刷新%>" />
+			<a class="cbi-button" href="<%=luci.dispatcher.build_url('admin/services/wb2api/settings')%>"><%:设置%></a>
+		</div>
+	</div>
+
+	<div class="cbi-section">
+		<h3><%:当前可用积分%></h3>
+		<div class="wb2-grid">
+			<div class="wb2-card wb2-accent">
+				<div class="wb2-label"><%:合计%></div>
+				<div class="wb2-value wb2-big" id="wb2-credit-total">—</div>
+				<div class="wb2-sub" id="wb2-credit-exp"></div>
+			</div>
+			<div class="wb2-card">
+				<div class="wb2-label"><%:国内版 CN%></div>
+				<div class="wb2-value" id="wb2-credit-cn">—</div>
+				<div class="wb2-sub" id="wb2-credit-cn-sub"></div>
+			</div>
+			<div class="wb2-card">
+				<div class="wb2-label"><%:国际版 Global%></div>
+				<div class="wb2-value" id="wb2-credit-global">—</div>
+				<div class="wb2-sub" id="wb2-credit-global-sub"></div>
+			</div>
+		</div>
+		<table class="cbi-section-table" id="wb2-accounts">
+			<tr><th><%:账号%></th><th><%:域%></th><th><%:状态%></th><th><%:积分%></th><th><%:最近到期%></th></tr>
+		</table>
+	</div>
+
+	<div class="cbi-section" id="wb2-log-section">
+		<h3><%:运行日志%>
+			<label style="float:right;font-weight:normal"><input type="checkbox" id="wb2-log-auto" checked /> <%:自动刷新%></label>
+		</h3>
+		<pre id="wb2-logs" style="max-height:320px;overflow:auto;background:#111;color:#ddd;padding:8px;font-size:12px"><%:加载中…%></pre>
+	</div>
+</div>
+
+<div id="wb2-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:99">
+	<div style="background:#fff;color:#222;max-width:640px;margin:6% auto;padding:18px;border-radius:8px">
+		<div style="float:right"><a href="javascript:void(0)" id="wb2-close">✕</a></div>
+		<h3 id="wb2-modal-title"><%:添加账号%></h3>
+		<div class="wb2-tabs">
+			<a href="javascript:void(0)" data-tab="browser" class="wb2-tab active"><%:浏览器登录%></a>
+			<a href="javascript:void(0)" data-tab="json" class="wb2-tab"><%:导入 JSON%></a>
+			<a href="javascript:void(0)" data-tab="apikey" class="wb2-tab"><%:API Key%></a>
+		</div>
+
+		<div class="wb2-pane" data-pane="browser">
+			<p><%:站点：%>
+				<label><input type="radio" name="site" value="cn" checked /> <%:国内版 CN%></label>
+				<label><input type="radio" name="site" value="intl" /> <%:国际版 Global%></label>
+			</p>
+			<p><input type="button" class="cbi-button cbi-button-apply" id="wb2-login-start" value="<%:获取授权链接%>" />
+				<a id="wb2-login-link" href="#" target="_blank" style="display:none"><%:打开授权页%></a></p>
+			<p id="wb2-login-msg" class="wb2-sub"></p>
+		</div>
+
+		<div class="wb2-pane" data-pane="json" style="display:none">
+			<p><%:粘贴面板导出的账号 JSON（{"accounts":[...]}）：%></p>
+			<textarea id="wb2-import-text" rows="7" style="width:100%"></textarea>
+			<p><input type="button" class="cbi-button cbi-button-apply" id="wb2-import-do" value="<%:导入%>" />
+				<span id="wb2-import-msg" class="wb2-sub"></span></p>
+		</div>
+
+		<div class="wb2-pane" data-pane="apikey" style="display:none">
+			<p><%:静态 API Key（ck_ / pt_ 前缀）：%></p>
+			<p><input type="text" id="wb2-key" style="width:100%" placeholder="ck_..." /></p>
+			<p><%:备注（可选）%> <input type="text" id="wb2-key-nick" /></p>
+			<p><input type="button" class="cbi-button cbi-button-apply" id="wb2-key-do" value="<%:添加%>" />
+				<span id="wb2-key-msg" class="wb2-sub"></span></p>
+		</div>
+	</div>
+</div>
+
+<style>
+.wb2-grid{display:flex;flex-wrap:wrap;gap:10px}
+.wb2-card{flex:1 1 190px;border:1px solid #ccc;border-radius:6px;padding:10px 12px;min-width:180px}
+.wb2-label{font-size:12px;opacity:.75}
+.wb2-value{font-size:26px;font-weight:600;margin:4px 0}
+.wb2-big{font-size:36px}
+.wb2-small{font-size:18px;word-break:break-all}
+.wb2-sub{font-size:12px;opacity:.75}
+.wb2-accent{border-color:#4a90d9}
+.wb2-actions{margin-top:10px;display:flex;gap:6px;flex-wrap:wrap}
+.wb2-tabs{display:flex;gap:8px;border-bottom:1px solid #ddd;margin:10px 0}
+.wb2-tab{padding:6px 10px;text-decoration:none}
+.wb2-tab.active{border-bottom:2px solid #4a90d9;font-weight:bold}
+.wb2-ok{color:#2a8}
+.wb2-err{color:#d33}
+</style>
+
+<script type="text/javascript">//<![CDATA[
+(function(){
+	var API = '<%=luci.dispatcher.build_url("admin/services/wb2api/api")%>';
+	var stateTimer = null;
+	function $(id){ return document.getElementById(id); }
+	function get(p, cb){ return XHR.get(API + p, null, function(x,d){ cb(d || {error:'empty response'}); }); }
+	function post(p, data, cb){ return XHR.post(API + p, data, function(x,d){ cb(d || {error:'empty response'}); }); }
+	function num(v){ return (v === null || v === undefined || v === '') ? '—' : Number(v).toLocaleString('zh-CN'); }
+	function esc(s){ return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function(c){
+		return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+	function msg(id, text, ok){ var e=$(id); e.textContent = text || ''; e.className = 'wb2-sub ' + (ok===true?'wb2-ok':ok===false?'wb2-err':''); }
+
+	function renderStatus(d){
+		$('wb2-run').textContent = d.running ? '运行中' : '已停止';
+		$('wb2-run').style.color = d.running ? '#2a8' : '#d33';
+		$('wb2-ver').textContent = (d.version ? '版本 ' + d.version + ' · ' : '') + (d.uptime_sec ? '已运行 ' + Math.floor(d.uptime_sec/60) + ' 分钟' : '');
+		$('wb2-listen').textContent = d.listen || '—';
+		$('wb2-auth').textContent = d.auth_required ? '已启用 API 密钥鉴权' : '未设置密钥（仅本机/私网使用）';
+	}
+	function renderOverview(d){
+		if(d.error){ $('wb2-pool').textContent='—'; $('wb2-pool-detail').textContent=d.error; return; }
+		$('wb2-pool').textContent = num(d.total) + ' 个账号';
+		$('wb2-pool-detail').textContent = '可用 ' + num(d.healthy) + ' · 冷却 ' + num(d.cooling) + ' · 暂停 ' + num(d.paused) + ' · 禁用 ' + num(d.disabled);
+		var c = d.credits || {};
+		var t = c.total || {}, cn = c.cn || {}, gl = c.global || {};
+		$('wb2-credit-total').textContent = num(t.rem);
+		$('wb2-credit-exp').textContent = '7 日内到期 ' + num(t.exp7) + (t.unlimited ? ' · 不限量 ' + t.unlimited : '');
+		$('wb2-credit-cn').textContent = num(cn.rem);
+		$('wb2-credit-cn-sub').textContent = (cn.count||0) + ' 个账号 · 7 日内到期 ' + num(cn.exp7);
+		$('wb2-credit-global').textContent = num(gl.rem);
+		$('wb2-credit-global-sub').textContent = (gl.count||0) + ' 个账号 · 7 日内到期 ' + num(gl.exp7);
+		var html = '<tr><th>账号</th><th>域</th><th>状态</th><th>积分</th><th>最近到期</th></tr>';
+		(d.accounts||[]).forEach(function(a){
+			var st = a.disabled ? '禁用' : a.paused ? '暂停' : (a.cooling_until || a.cooldown_until) ? '冷却' : '可用';
+			html += '<tr><td>' + esc(a.nickname || a.uid) + '</td><td>' + esc(a.realm || 'cn') + '</td><td>' + st +
+				'</td><td>' + num(a.credits) + '</td><td>' + esc((a.credits_earliest_expiry||'').slice(0,10) || '—') + '</td></tr>';
+		});
+		$('wb2-accounts').innerHTML = html;
+	}
+	function refresh(){
+		get('/status', renderStatus);
+		get('/overview', renderOverview);
+	}
+	function loadLogs(){
+		get('/logs', function(d){
+			if(d.error){ $('wb2-logs').textContent = d.error; return; }
+			var lines = (d.entries||[]).map(function(e){
+				var t = e.ts || e.time || '';
+				if(typeof t === 'number'){ try{ t = new Date(t*1000).toLocaleString('zh-CN'); }catch(x){} }
+				return '[' + esc(t) + '] [' + esc(e.level||'') + '] [' + esc(e.channel||'') + '] ' + esc(e.text || e.message || JSON.stringify(e));
+			});
+			$('wb2-logs').textContent = lines.length ? lines.join('\n') : '暂无日志';
+			$('wb2-logs').scrollTop = $('wb2-logs').scrollHeight;
+		});
+	}
+
+	document.querySelectorAll('input[data-action]').forEach(function(b){
+		b.onclick = function(){
+			post('/service', {action: b.getAttribute('data-action')}, function(d){
+				refresh();
+			});
+		};
+	});
+	$('wb2-refresh').onclick = function(){ refresh(); loadLogs(); };
+	$('wb2-panel').onclick = function(){
+		get('/status', function(d){
+			var m = (d.listen||'').match(/:(\d+)$/); var port = m ? m[1] : '7863';
+			var host = location.hostname;
+			if((d.listen||'').indexOf('127.0.0.1') === 0){
+				alert('当前监听地址为 127.0.0.1，只能在路由器本机访问。请在“设置”中改为 0.0.0.0:' + port + ' 后重启服务。');
+				return;
+			}
+			window.open('http://' + host + ':' + port + (d.panel_path||'/panel/'), '_blank');
+		});
+	};
+
+	// modal / add account
+	function openModal(){ $('wb2-modal').style.display='block'; }
+	function closeModal(){ $('wb2-modal').style.display='none'; if(stateTimer){ clearInterval(stateTimer); stateTimer=null; } }
+	$('wb2-add').onclick = openModal;
+	$('wb2-close').onclick = closeModal;
+	document.querySelectorAll('.wb2-tab').forEach(function(t){
+		t.onclick = function(){
+			document.querySelectorAll('.wb2-tab').forEach(function(x){ x.classList.remove('active'); });
+			document.querySelectorAll('.wb2-pane').forEach(function(x){ x.style.display='none'; });
+			t.classList.add('active');
+			document.querySelector('.wb2-pane[data-pane="'+t.getAttribute('data-tab')+'"]').style.display='block';
+		};
+	});
+	$('wb2-login-start').onclick = function(){
+		var site = document.querySelector('input[name=site]:checked').value;
+		msg('wb2-login-msg','正在获取授权链接…',null);
+		post('/login_start', {site: site}, function(d){
+			if(d.error || !d.url){ msg('wb2-login-msg', d.error || d.message || '获取失败', false); return; }
+			var link = $('wb2-login-link');
+			link.href = d.url; link.style.display='inline'; link.textContent='打开授权页';
+			msg('wb2-login-msg','授权链接已生成。请在浏览器完成登录后等待自动入池。',true);
+			window.open(d.url, '_blank');
+			if(stateTimer) clearInterval(stateTimer);
+			stateTimer = setInterval(function(){
+				post('/login_poll', {state: d.state}, function(r){
+					if(r.error){ msg('wb2-login-msg', r.error, false); clearInterval(stateTimer); return; }
+					if(r.done){ msg('wb2-login-msg','账号已添加：' + (r.uid||'') + '，积分 ' + num(r.credits), true); clearInterval(stateTimer); refresh(); }
+					else if(r.fatal){ msg('wb2-login-msg', r.message || '登录被拒绝', false); clearInterval(stateTimer); }
+					else if(r.message){ msg('wb2-login-msg', r.message, null); }
+				});
+			}, 3000);
+		});
+	};
+	$('wb2-import-do').onclick = function(){
+		msg('wb2-import-msg','正在导入…',null);
+		post('/import', {text: $('wb2-import-text').value}, function(d){
+			if(d.error){ msg('wb2-import-msg', d.error, false); return; }
+			msg('wb2-import-msg', '导入请求已提交', true); refresh();
+		});
+	};
+	$('wb2-key-do').onclick = function(){
+		msg('wb2-key-msg','正在验证…',null);
+		post('/add_apikey', {access_token: $('wb2-key').value, nickname: $('wb2-key-nick').value}, function(d){
+			msg('wb2-key-msg', d.error || d.message || ('已添加 ' + (d.uid||'')), d.ok === true);
+			if(d.ok) refresh();
+		});
+	};
+
+	setInterval(function(){ if($('wb2-log-auto').checked && $('wb2-modal').style.display==='none') loadLogs(); }, 5000);
+	refresh(); loadLogs();
+})();
+//]]></script>
+<%+footer%>

@@ -1,0 +1,17 @@
+#!/bin/sh
+# uci-defaults: allow the gateway port from the LAN zone only.
+PORT=$(uci -q get wb2api.main.listen 2>/dev/null | cut -d: -f2)
+[ -n "$PORT" ] || PORT=7863
+
+uci -q batch <<EOF
+delete firewall.wb2api
+set firewall.wb2api=rule
+set firewall.wb2api.name=WB2API-Panel
+set firewall.wb2api.src=lan
+set firewall.wb2api.dest_port=$PORT
+set firewall.wb2api.proto=tcp
+set firewall.wb2api.target=ACCEPT
+commit firewall
+EOF
+
+exit 0

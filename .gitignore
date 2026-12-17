@@ -1,0 +1,5 @@
+/bin/
+/build/
+/upstream/
+/wb2api
+*.ipk

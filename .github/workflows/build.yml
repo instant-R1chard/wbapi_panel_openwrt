@@ -1,0 +1,170 @@
+name: Build OpenWrt 25.12 apk packages
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: 'Upstream wb2api release tag (binary source)'
+        required: false
+        default: 'v2026.12.16.1225'
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_REPO: misakano7545/workbuddy2api-panel
+  UPSTREAM_REF: ${{ github.event.inputs.upstream_ref || 'v2026.12.16.1225' }}
+  PKG_VERSION: 1.0.0-r1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - openwrt_arch: x86_64
+            sdk_arch: x86_64-openwrt-25.12
+            release_suffix: linux-amd64
+            elf_machine: 62        # EM_X86_64
+          - openwrt_arch: aarch64_cortex-a53
+            sdk_arch: aarch64_cortex-a53-openwrt-25.12
+            release_suffix: linux-arm64
+            elf_machine: 183       # EM_AARCH64
+
+    steps:
+      # 不用 actions/checkout：直接用 HTTPS + token clone，彻底绕开 runner 的 SSH 算法不匹配问题
+      - name: Checkout source via HTTPS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git clone --depth 1 https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git .
+
+      # 从上游 release 取静态二进制，校验 sha256 + ELF 架构 + 静态链接，
+      # 放到 wb2api-openwrt/files/usr/bin/wb2api 供 SDK 的 Makefile install 段使用。
+      - name: Fetch and verify upstream release binary
+        env:
+          RELEASE_SUFFIX: ${{ matrix.release_suffix }}
+          ELF_MACHINE: ${{ matrix.elf_machine }}
+        run: |
+          set -euo pipefail
+          mkdir -p wb2api-openwrt/files/usr/bin upstream-bin
+          python3 - <<'PY'
+          import hashlib, json, os, struct, sys, urllib.request, zipfile
+
+          repo   = os.environ["UPSTREAM_REPO"]
+          tag    = os.environ["UPSTREAM_REF"]
+          suffix = os.environ["RELEASE_SUFFIX"]
+          machine_expected = int(os.environ["ELF_MACHINE"])
+
+          url = f"https://api.github.com/repos/{repo}/releases/tags/{tag}"
+          req = urllib.request.Request(url, headers={
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "wb2api-openwrt-ci"
+          })
+          with urllib.request.urlopen(req, timeout=60) as r:
+              rel = json.load(r)
+
+          ver = tag.lstrip("v")
+          name = f"wb2api-panel-{ver}-{suffix}.zip"
+          asset = next((a for a in rel["assets"] if a["name"] == name), None)
+          if not asset:
+              print("available assets:", [a["name"] for a in rel["assets"]], file=sys.stderr)
+              sys.exit(f"asset not found: {name}")
+
+          expected_sha = asset["digest"].split(":", 1)[1]
+          print(f"downloading {asset['browser_download_url']}")
+          data = urllib.request.urlopen(asset["browser_download_url"], timeout=300).read()
+          got_sha = hashlib.sha256(data).hexdigest()
+          if got_sha != expected_sha:
+              sys.exit(f"sha256 mismatch: expected {expected_sha}, got {got_sha}")
+          print("sha256 OK:", got_sha)
+
+          zpath = os.path.join("upstream-bin", name)
+          with open(zpath, "wb") as f:
+              f.write(data)
+
+          with zipfile.ZipFile(zpath) as z:
+              members = [m for m in z.namelist() if m == "wb2api" or m.endswith("/wb2api")]
+              if not members:
+                  print("zip contents:", z.namelist(), file=sys.stderr)
+                  sys.exit("wb2api not found in release zip")
+              payload = z.read(members[0])
+              print("extracted:", members[0], len(payload), "bytes")
+
+          # ELF 头校验：必须是静态链接且架构匹配
+          if payload[:4] != b"\x7fELF":
+              sys.exit("not an ELF binary")
+          machine = struct.unpack_from("<H", payload, 18)[0]
+          if machine != machine_expected:
+              sys.exit(f"ELF machine mismatch: expected {machine_expected}, got {machine}")
+          e_phoff = struct.unpack_from("<Q", payload, 0x20)[0]
+          e_phentsize = struct.unpack_from("<H", payload, 0x36)[0]
+          e_phnum = struct.unpack_from("<H", payload, 0x38)[0]
+          ptypes = [struct.unpack_from("<I", payload, e_phoff + i * e_phentsize)[0]
+                    for i in range(e_phnum)]
+          if 2 in ptypes or 3 in ptypes:
+              sys.exit("binary is dynamically linked; OpenWrt target is musl-only")
+          print(f"ELF machine={machine}, static link OK")
+
+          out = "wb2api-openwrt/files/usr/bin/wb2api"
+          with open(out, "wb") as f:
+              f.write(payload)
+          print("installed to", out)
+          PY
+          chmod 755 wb2api-openwrt/files/usr/bin/wb2api
+          ls -lh wb2api-openwrt/files/usr/bin/wb2api
+
+      # 官方 SDK Docker 容器构建 .apk；action 内部用
+      # cache-to/from: type=gha,mode=max 缓存镜像层，重复构建命中缓存后显著加速。
+      - name: Build apk with OpenWrt SDK container
+        uses: openwrt/gh-action-sdk@main
+        env:
+          CONTAINER: ghcr.io/openwrt/sdk
+          ARCH: ${{ matrix.sdk_arch }}
+          PACKAGES: "wb2api luci-app-wb2api"
+          NO_REFRESH_CHECK: "1"
+          NO_SHFMT_CHECK: "1"
+
+      - name: Dump SDK build logs to summary
+        if: always()
+        run: |
+          {
+            echo "## SDK build diagnostics"
+            echo "### logs"
+            find . -path '*/logs/*' -type f 2>/dev/null | while read f; do
+              echo "----- $f -----"
+              tail -n 200 "$f"
+            done
+            echo "### bin tree"
+            find bin -maxdepth 5 -type f 2>/dev/null | head -80 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect apk artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find bin -type f -name '*.apk' -print -exec cp {} dist/ \;
+          ls -lh dist
+          test -n "$(find dist -type f -name '*.apk' -print -quit)" || {
+            echo "no .apk produced" >&2; exit 1;
+          }
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum *.apk > sha256sums.txt
+          cat sha256sums.txt
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wb2api-openwrt-25.12-${{ matrix.openwrt_arch }}
+          path: dist/*
+          if-no-files-found: error
