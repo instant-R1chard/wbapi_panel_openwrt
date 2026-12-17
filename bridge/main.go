@@ -290,6 +290,8 @@ func main() {
 	mux.HandleFunc("/bridge", bridgeHandler)
 	mux.HandleFunc("/health", healthHandler)
 	log.Printf("wb2api webhook bridge 启动，监听 %s，配置 %s", cfg.Listen, cfgPath)
+	// 网关不为签到/旅行/保活/活跃发 webhook，这里额外轮询网关日志做转发。
+	go pollLoop()
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           mux,
