@@ -11,3 +11,11 @@ LUCI_PKGARCH:=all
 include $(TOPDIR)/feeds/luci/luci.mk
 
 $(eval $(call BuildPackage,$(PKG_NAME)))
+
+# Local files-only LuCI package: no upstream source archive. gh-action-sdk
+# calls package/<name>/download and /check explicitly; define them as no-ops.
+package/luci-app-wb2api/download:
+	@true
+
+package/luci-app-wb2api/check:
+	@true

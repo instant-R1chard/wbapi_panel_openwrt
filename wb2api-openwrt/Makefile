@@ -29,3 +29,12 @@ define Package/wb2api/install
 endef
 
 $(eval $(call BuildPackage,wb2api))
+
+# Local files-only package: no upstream source archive. gh-action-sdk calls
+# package/<name>/download and /check explicitly; define them as no-ops so make
+# does not fail with "No rule to make target".
+package/wb2api/download:
+	@true
+
+package/wb2api/check:
+	@true
