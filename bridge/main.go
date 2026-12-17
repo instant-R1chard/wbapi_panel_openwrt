@@ -42,6 +42,7 @@ type Config struct {
 	TopicIDs    []int64 `json:"topic_ids"`
 	ContentType int    `json:"content_type"`
 	TargetURL   string `json:"target_url"`
+	NotifyTypes []string `json:"notify_types"` // 要推送的任务类型：checkin/travel/keepalive/activity；空=全部
 }
 
 type Payload struct {
@@ -187,6 +188,33 @@ func sendRaw(c Config, raw []byte) error {
 	return nil
 }
 
+// notifyAllowed 按用户勾选的任务类型过滤通知。
+// 规则：未配置勾选=全放行；健康告警(alert/resolve)始终放行；
+// 四类任务通知按 message 关键词匹配，识别不出类型时保守放行（避免漏消息）。
+func notifyAllowed(c Config, p Payload) bool {
+	if len(c.NotifyTypes) == 0 {
+		return true
+	}
+	if p.Event == "alert" || p.Event == "resolve" {
+		return true
+	}
+	msg := strings.ToLower(p.Message)
+	for _, t := range c.NotifyTypes {
+		switch strings.ToLower(strings.TrimSpace(t)) {
+		case "checkin":
+			if strings.Contains(msg, "签到") || strings.Contains(msg, "checkin") { return true }
+		case "travel":
+			if strings.Contains(msg, "旅行") || strings.Contains(msg, "travel") { return true }
+		case "keepalive":
+			if strings.Contains(msg, "保活") || strings.Contains(msg, "keepalive") { return true }
+		case "activity":
+			if strings.Contains(msg, "活跃") || strings.Contains(msg, "上报") || strings.Contains(msg, "activity") { return true }
+		}
+	}
+	// 未识别的消息类型（如 watchdog 目录变更、认证审计）保守放行
+	return true
+}
+
 func bridgeHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -206,6 +234,12 @@ func bridgeHandler(w http.ResponseWriter, r *http.Request) {
 	var p Payload
 	if err := json.Unmarshal(raw, &p); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if !notifyAllowed(c, p) {
+		log.Printf("跳过未勾选类型的通知: event=%s message=%s", p.Event, p.Message)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("skipped"))
 		return
 	}
 	switch strings.ToLower(c.Type) {

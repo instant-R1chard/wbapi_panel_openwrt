@@ -11,13 +11,14 @@ var callService = rpc.declare({ object: 'luci.wb2api', method: 'service', params
 var callConfigFull = rpc.declare({ object: 'luci.wb2api', method: 'config_full' });
 var callConfigSaveFull = rpc.declare({
 	object: 'luci.wb2api', method: 'config_save_full',
-	params: ['listen', 'checkin_enabled', 'travel_enabled', 'keepalive_enabled',
-		'checkin_hours', 'travel_hours', 'keepalive_hours', 'alerting_enabled', 'webhook_url']
+	params: ['listen', 'checkin_enabled', 'travel_enabled', 'keepalive_enabled', 'activity_enabled', 'web_activity_enabled',
+		'checkin_hours', 'travel_hours', 'keepalive_hours', 'activity_hours', 'keepalive_refresh_window',
+		'alerting_enabled', 'webhook_url']
 });
 var callBridgeConfig = rpc.declare({ object: 'luci.wb2api', method: 'bridge_config' });
 var callBridgeSave = rpc.declare({
 	object: 'luci.wb2api', method: 'bridge_save',
-	params: ['type', 'app_token', 'uids', 'topic_ids', 'target_url', 'listen', 'content_type']
+	params: ['type', 'app_token', 'uids', 'topic_ids', 'target_url', 'listen', 'content_type', 'notify_types']
 });
 var callBridgeService = rpc.declare({ object: 'luci.wb2api', method: 'bridge_service', params: ['action'] });
 var callBootSet = rpc.declare({ object: 'luci.wb2api', method: 'boot_set', params: ['enabled'] });
@@ -345,33 +346,53 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 	var msg = E('span', { 'class': 'wb2-sub' });
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('监听地址') ]), hostInput, ':', portInput ]));
 
-	function toggle(label, key, hoursKey, defHours) {
+	/* 定时任务：对齐 wb2 面板的 2x2 网格 */
+	host.appendChild(E('div', { 'class': 'wb2-sep' }, [ _('定时任务') ]));
+	function taskCard(title, key, hoursKey, defHours, extra) {
 		var cb = E('input', { 'type': 'checkbox', 'checked': sched[key] === true });
-		var h = E('input', { 'type': 'text', 'value': (sched[hoursKey] || defHours).join(','), 'style': 'width:120px', 'placeholder': '9,21' });
+		var h = E('input', { 'type': 'text', 'value': (sched[hoursKey] || defHours).join(','), 'style': 'width:100%;box-sizing:border-box', 'placeholder': '9,21' });
+		var kids = [
+			E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px' }, [
+				E('span', { 'style': 'font-weight:600;color:#c9d1d9' }, [ title ]), cb
+			]),
+			E('div', { 'class': 'wb2-label' }, [ _('小时（逗号分隔）') ]), h
+		];
+		if (extra) kids = kids.concat(extra);
 		return {
-			vals: function() { return [ cb.checked ? '1' : '0', h.value ]; },
-			node: E('div', { 'class': 'wb2-field' }, [
-				cb, ' ' + label,
-				E('span', { 'style': 'margin-left:20px;color:#8b949e;font-size:12px' }, [ _('小时：') ]), h,
-				E('span', { 'class': 'wb2-hint' }, [ _('逗号分隔，0-23') ])
-			])
+			cb: cb, hours: h,
+			node: E('div', { 'class': 'wb2-card', 'style': 'flex:1 1 300px;min-width:280px' }, kids)
 		};
 	}
-	var ci = toggle(_('自动签到'), 'checkin_enabled', 'checkin_hours', [9, 21]);
-	var tr = toggle(_('旅行'), 'travel_enabled', 'travel_hours', [9, 21]);
-	var ka = toggle(_('保活'), 'keepalive_enabled', 'keepalive_hours', [22]);
-	host.appendChild(ci.node);
-	host.appendChild(tr.node);
-	host.appendChild(ka.node);
+	var kaExtra = [];
+	var kaWindow = E('input', { 'type': 'text', 'value': sched.keepalive_refresh_window || '720h', 'style': 'width:100%;box-sizing:border-box', 'placeholder': '720h' });
+	kaExtra.push(E('div', { 'class': 'wb2-label', 'style': 'margin-top:8px' }, [ _('保活临期窗口（Go 时长）') ]));
+	kaExtra.push(kaWindow);
+	kaExtra.push(E('div', { 'class': 'wb2-sub' }, [ _('仅刷新剩余有效期不超过该时长的凭证；留空=沿用现值') ]));
+
+	var ci = taskCard(_('自动签到'), 'checkin_enabled', 'checkin_hours', [9, 21]);
+	var tr = taskCard(_('猫猫旅行'), 'travel_enabled', 'travel_hours', [9, 21]);
+	var ka = taskCard(_('Token 保活'), 'keepalive_enabled', 'keepalive_hours', [22], kaExtra);
+	var ac = taskCard(_('活跃上报'), 'activity_enabled', 'activity_hours', [10]);
+	var webActCb = E('input', { 'type': 'checkbox', 'checked': sched.web_activity_enabled === true });
+	ac.node.appendChild(E('div', { 'style': 'margin-top:8px;display:flex;align-items:center;gap:8px' }, [
+		webActCb, E('span', { 'class': 'wb2-sub' }, [ _('国际版网页会话腿（默认关：每日 30 积分靠 /v2/report 即可到账）') ])
+	]));
+	host.appendChild(E('div', { 'class': 'wb2-grid' }, [ ci.node, tr.node, ka.node, ac.node ]));
+
 	var saveBtn = E('button', { 'class': 'btn cbi-button-apply' }, [ _('保存服务参数') ]);
 	saveBtn.onclick = function() {
 		msg.textContent = _('保存中…');
 		var h = hostInput.value.trim() || '0.0.0.0';
 		var pt = portInput.value.trim();
 		if (!/^\d+$/.test(pt) || +pt < 1 || +pt > 65535) { msg.textContent = _('端口无效'); return; }
-		var a = ci.vals(), b = tr.vals(), c = ka.vals();
-		callConfigSaveFull(h + ':' + pt, a[0], b[0], c[0], a[1], b[1], c[1], alert.enabled ? '1' : '0', alert.webhook_url || '')
-			.then(function(d) { msg.textContent = (d && d.error) || (d && d.message || _('已保存')); });
+		callConfigSaveFull(
+			h + ':' + pt,
+			ci.cb.checked ? '1' : '0', tr.cb.checked ? '1' : '0', ka.cb.checked ? '1' : '0',
+			ac.cb.checked ? '1' : '0', webActCb.checked ? '1' : '0',
+			ci.hours.value, tr.hours.value, ka.hours.value, ac.hours.value,
+			kaWindow.value.trim(),
+			alert.enabled ? '1' : '0', alert.webhook_url || ''
+		).then(function(d) { msg.textContent = (d && d.error) || (d && d.message || _('已保存')); });
 	};
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ saveBtn, msg ]));
 
@@ -394,12 +415,26 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 		E('option', { 'value': '1' }, [ _('文字') ]), E('option', { 'value': '2' }, [ _('HTML') ]), E('option', { 'value': '3' }, [ 'Markdown' ])
 	]);
 	bCt.value = bridge.content_type || '2';
+	var ntCur = String(bridge.notify_types || '');
+	var ntDef = ntCur === '' ? ['checkin', 'travel', 'keepalive', 'activity'] : ntCur.split(',');
+	var ntBoxes = {};
+	var ntRow = E('div', { 'class': 'wb2-field' });
+	ntRow.appendChild(E('label', {}, [ _('推送类型') ]));
+	[ ['checkin', _('签到')], ['travel', _('旅行')], ['keepalive', _('保活')], ['activity', _('上报')] ].forEach(function(x) {
+		var cb = E('input', { 'type': 'checkbox', 'checked': ntCur === '' || ntDef.indexOf(x[0]) >= 0 });
+		ntBoxes[x[0]] = cb;
+		ntRow.appendChild(E('span', { 'style': 'margin-right:14px' }, [ cb, ' ' + x[1] ]));
+	});
+	ntRow.appendChild(E('div', { 'class': 'wb2-sub', 'style': 'margin-left:148px' }, [ _('只推送勾选的任务通知；健康告警始终推送') ]));
 	var bMsg = E('span', { 'class': 'wb2-sub' });
 	var bState = E('span', { 'class': 'wb2-sub' }, [ bridge.running ? _('（运行中）') : _('（未运行）') ]);
 	var bSave = E('button', { 'class': 'btn cbi-button-apply' }, [ _('保存桥接配置') ]);
 	bSave.onclick = function() {
 		bMsg.textContent = _('保存中…');
-		callBridgeSave(bType.value, bApp.value.trim(), bUids.value.trim(), bTopics.value.trim(), bTarget.value.trim(), bListen.value.trim(), bCt.value)
+		var nt = [];
+		[ 'checkin', 'travel', 'keepalive', 'activity' ].forEach(function(k) { if (ntBoxes[k].checked) nt.push(k); });
+		callBridgeSave(bType.value, bApp.value.trim(), bUids.value.trim(), bTopics.value.trim(),
+			bTarget.value.trim(), bListen.value.trim(), bCt.value, nt.join(','))
 			.then(function(d) { bMsg.textContent = (d && d.error) || (d && d.message || _('已保存')); });
 	};
 	var bSvc = E('button', { 'class': 'btn', 'id': 'wb2-bridge-btn' }, [ bridge.running ? _('停止桥接器') : _('启动桥接器') ]);
@@ -419,6 +454,7 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('主题 ID') ]), bTopics, E('span', { 'class': 'wb2-hint' }, [ _('逗号分隔，可选') ]) ]));
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('内容类型') ]), bCt ]));
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('透传 URL') ]), bTarget ]));
+	host.appendChild(ntRow);
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ bSave, bSvc, bState ]));
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ bMsg ]));
 	if (err) host.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('网关配置读取失败：') + err ]));

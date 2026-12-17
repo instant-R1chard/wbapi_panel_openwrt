@@ -263,7 +263,9 @@ function cmdConfigSaveFull(args) {
 	let toggles = {
 		checkin_enabled: args.checkin_enabled,
 		travel_enabled: args.travel_enabled,
-		keepalive_enabled: args.keepalive_enabled
+		keepalive_enabled: args.keepalive_enabled,
+		activity_enabled: args.activity_enabled,
+		web_activity_enabled: args.web_activity_enabled
 	};
 	for (let k in toggles) {
 		if (toggles[k] == null) continue;
@@ -273,7 +275,8 @@ function cmdConfigSaveFull(args) {
 	let hours = {
 		checkin_hours: args.checkin_hours,
 		travel_hours: args.travel_hours,
-		keepalive_hours: args.keepalive_hours
+		keepalive_hours: args.keepalive_hours,
+		activity_hours: args.activity_hours
 	};
 	for (let k in hours) {
 		if (hours[k] == null) continue;
@@ -284,6 +287,11 @@ function cmdConfigSaveFull(args) {
 			if (n >= 0 && n <= 23) push(arr, n);
 		}
 		sched[k] = arr;
+	}
+	// 保活临期窗口：Go duration 字符串，如 "720h"；留空=沿用现值
+	if (args.keepalive_refresh_window != null && trimStr(args.keepalive_refresh_window) != "") {
+		let w = trimStr(args.keepalive_refresh_window);
+		if (match(w, /^\d+(h|m|s)$/)) sched.keepalive_refresh_window = w;
 	}
 	next.schedule = sched;
 
@@ -323,6 +331,7 @@ function cmdBridgeConfig() {
 	let target = trimStr(uci.get("wb2api-bridge", "main", "target_url"));
 	let listen = trimStr(uci.get("wb2api-bridge", "main", "listen")) || "127.0.0.1:7891";
 	let ct = trimStr(uci.get("wb2api-bridge", "main", "content_type")) || "2";
+	let nt = trimStr(uci.get("wb2api-bridge", "main", "notify_types"));
 	return {
 		ok: true,
 		type: t,
@@ -332,6 +341,7 @@ function cmdBridgeConfig() {
 		target_url: target,
 		listen: listen,
 		content_type: ct,
+		notify_types: nt,
 		running: bridgeRunning()
 	};
 }
@@ -346,6 +356,16 @@ function cmdBridgeSave(args) {
 	let listen = trimStr(args.listen) || "127.0.0.1:7891";
 	if (!match(listen, /^[^:]+:\d+$/)) return { error: "桥接监听地址格式应为 地址:端口" };
 	let ct = trimStr(args.content_type) || "2";
+	// 复选推送类型：只接受 checkin/travel/keepalive/activity，逗号分隔；空=全部
+	let nt = "";
+	let ntIn = trimStr(args.notify_types);
+	let ntParts = split(ntIn, ",");
+	for (let i = 0; i < length(ntParts); i++) {
+		let v = trim(ntParts[i]);
+		if (v == "checkin" || v == "travel" || v == "keepalive" || v == "activity") {
+			nt = nt == "" ? v : nt + "," + v;
+		}
+	}
 	if (t == "wxpusher") {
 		if (app == "") return { error: "wxpusher appToken 不能为空" };
 		if (uids == "" && topics == "") return { error: "请填写 uids 或 topic_ids" };
@@ -361,6 +381,7 @@ function cmdBridgeSave(args) {
 	uci.set("wb2api-bridge", "main", "target_url", target);
 	uci.set("wb2api-bridge", "main", "listen", listen);
 	uci.set("wb2api-bridge", "main", "content_type", ct);
+	uci.set("wb2api-bridge", "main", "notify_types", nt);
 	uci.commit("wb2api-bridge");
 
 	// 生成 JSON 配置并按需重启桥接器
@@ -431,11 +452,13 @@ const SIGNATURES = {
 	config_full: {},
 	config_save_full: {
 		listen: "String", checkin_enabled: "String", travel_enabled: "String", keepalive_enabled: "String",
-		checkin_hours: "String", travel_hours: "String", keepalive_hours: "String",
+		activity_enabled: "String", web_activity_enabled: "String",
+		checkin_hours: "String", travel_hours: "String", keepalive_hours: "String", activity_hours: "String",
+		keepalive_refresh_window: "String",
 		alerting_enabled: "String", webhook_url: "String"
 	},
 	bridge_config: {},
-	bridge_save: { type: "String", app_token: "String", uids: "String", topic_ids: "String", target_url: "String", listen: "String", content_type: "String" },
+	bridge_save: { type: "String", app_token: "String", uids: "String", topic_ids: "String", target_url: "String", listen: "String", content_type: "String", notify_types: "String" },
 	bridge_service: { action: "String" },
 	boot_set: { enabled: "String" }
 };

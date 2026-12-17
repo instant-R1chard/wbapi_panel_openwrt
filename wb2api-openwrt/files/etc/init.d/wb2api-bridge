@@ -11,7 +11,7 @@ BIN=/usr/bin/wb2api-bridge
 
 generate_config() {
 	# 从 UCI wb2api-bridge 生成 Go 程序读取的 JSON 配置
-	local type app_token uids topic_ids target_url listen content_type
+	local type app_token uids topic_ids target_url listen content_type notify_types
 	config_load wb2api-bridge
 	config_get type main type 'wxpusher'
 	config_get app_token main app_token ''
@@ -20,6 +20,7 @@ generate_config() {
 	config_get target_url main target_url ''
 	config_get listen main listen '127.0.0.1:7891'
 	config_get content_type main content_type '2'
+	config_get notify_types main notify_types ''
 
 	mkdir -p /etc/wb2api
 	{
@@ -51,6 +52,19 @@ generate_config() {
 			case "$t" in ''|*[!0-9]*) continue;; esac
 			[ $first -eq 1 ] || printf ', '
 			printf '%s' "$t"
+			first=0
+		done
+		IFS=$oldifs
+		printf '],\n'
+		# notify_types: 逗号分隔 -> JSON 数组（签到/旅行/保活/上报）
+		printf '  "notify_types": ['
+		first=1
+		oldifs=$IFS; IFS=','
+		for n in $notify_types; do
+			n=$(echo "$n" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+			case "$n" in checkin|travel|keepalive|activity) ;; *) continue;; esac
+			[ $first -eq 1 ] || printf ', '
+			printf '"%s"' "$n"
 			first=0
 		done
 		IFS=$oldifs
