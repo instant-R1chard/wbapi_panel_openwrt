@@ -10,7 +10,7 @@ define Package/wb2api
   SECTION:=net
   CATEGORY:=Network
   TITLE:=WorkBuddy2API OpenAI-compatible gateway
-  DEPENDS:=+ca-certificates +zoneinfo +zoneinfo-asia
+  DEPENDS:=+ca-certificates
 endef
 
 define Package/wb2api/description
