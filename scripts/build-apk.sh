@@ -44,6 +44,9 @@ chmod 600 "$WB/etc/config/wb2api" "$WB/etc/config/wb2api-bridge" 2>/dev/null || 
 LU="$WORK/luci-root"
 mkdir -p "$LU"
 cp -a luci-app-wb2api/root/. "$LU/"
+# rpcd 只加载可执行脚本；显式 chmod 消除 Windows/NTFS 上 git 权限假象的影响
+chmod 755 "$LU/usr/libexec/rpcd/luci.wb2api"
+find "$LU/www/luci-static/resources/view" -type f -name '*.js' -exec chmod 644 {} \;
 
 # ---------- 3. 生成 OpenWrt apk 文件清单（lib/apk/packages/<pkg>.list） ----------
 # SDK 用 find . -type f,l -printf "/%P\n" | sort 生成；缺它不影响安装，但为完全等价补上。
@@ -97,7 +100,7 @@ gen_scripts "$LU" luci-app-wb2api
 # 挂载工作目录到 /work，用 alpine 自带的 apk-tools v3。
 docker run --rm -v "$ROOT:/work" -w /work alpine:edge sh -c '
   set -e
-  apk add --no-cache fakeroot >/dev/null
+  apk add --no-cache fakeroot python3 >/dev/null
   A="$1"
   # ---- wb2api ----
   fakeroot apk mkpkg \
@@ -117,7 +120,7 @@ docker run --rm -v "$ROOT:/work" -w /work alpine:edge sh -c '
     --files ".fastbuild/wb2api-root" \
     --output "dist-fast/wb2api-1.0.0-r1.apk"
   # ---- luci-app-wb2api ----
-  apk mkpkg \
+  fakeroot apk mkpkg \
     --info "name:luci-app-wb2api" \
     --info "version:1.0.0-r2" \
     --info "description:WorkBuddy2API Gateway Control Panel" \
@@ -136,6 +139,21 @@ docker run --rm -v "$ROOT:/work" -w /work alpine:edge sh -c '
 
   echo "### built apks ###"
   ls -lh dist-fast/*.apk
+
+  # 自检：确认 rpcd 插件在 apk 内是 0755（rpcd 只加载可执行脚本）
+  echo "### rpcd plugin mode in apk ###"
+  apk adbdump --format json dist-fast/luci-app-wb2api-1.0.0-r2.apk > /tmp/luci.json
+  python3 -c '
+import json
+d=json.load(open("/tmp/luci.json"))
+def walk(nodes):
+    for n in nodes or []:
+        if not isinstance(n,dict): continue
+        if n.get("name")=="luci.wb2api":
+            print("  mode:", oct(n.get("acl",{}).get("mode",0)), "size:", n.get("size"))
+        walk(n.get("children") or [])
+walk(d.get("paths") or [])
+'
 ' sh "$APK_ARCH"
 
 # ---------- 6. CA 包：从 OpenWrt 官方源下载（noarch，通用） ----------
