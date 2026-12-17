@@ -379,6 +379,7 @@ function cmdBridgeSave(args) {
 	}
 	if (t == "wxpusher") {
 		if (app == "") return { error: "wxpusher appToken 不能为空" };
+		if (!match(app, /^AT_/)) return { error: "appToken 应以 AT_ 开头（去 wxpusher 后台 appToken 菜单复制，77086 这类数字是应用 ID 不是 appToken）" };
 		if (uids == "" && topics == "") return { error: "请填写 uids 或 topic_ids" };
 	}
 	if (t == "raw" && target == "") return { error: "raw 模式需要 target_url" };

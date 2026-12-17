@@ -162,6 +162,16 @@ func sendWxpusher(c Config, p Payload) error {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return fmt.Errorf("wxpusher HTTP %d: %s", resp.StatusCode, string(rb))
 	}
+	// wxpusher 用 HTTP 200 返回业务错误（如 code 1001 appToken 不正确），
+	// 必须检查 success 字段，否则会把拒收误报成"已受理"。
+	var result struct {
+		Code    int    `json:"code"`
+		Msg     string `json:"msg"`
+		Success bool   `json:"success"`
+	}
+	if err := json.Unmarshal(rb, &result); err == nil && !result.Success {
+		return fmt.Errorf("wxpusher 拒收: code=%d msg=%s", result.Code, result.Msg)
+	}
 	log.Printf("wxpusher 已受理: %s", string(rb))
 	return nil
 }
