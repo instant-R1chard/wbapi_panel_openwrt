@@ -150,6 +150,8 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           find bin -type f -name '*.apk' -print -exec cp {} dist/ \;
+          cp install.sh dist/
+          chmod 755 dist/install.sh
           ls -lh dist
           test -n "$(find dist -type f -name '*.apk' -print -quit)" || {
             echo "no .apk produced" >&2; exit 1;
