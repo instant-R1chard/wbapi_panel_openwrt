@@ -279,3 +279,33 @@ jobs:
           name: wb2api-openwrt-fast-${{ matrix.openwrt_arch }}
           path: dist-fast/*
           if-no-files-found: error
+
+  # 验证：对比 SDK 路径与快速路径产出的 apk 是否等价（仅 x86_64）
+  verify-parity:
+    runs-on: ubuntu-latest
+    needs: [build, build-fast]
+    steps:
+      - name: Checkout source via HTTPS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git clone --depth 1 https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git .
+
+      - name: Download SDK artifact (x86_64)
+        uses: actions/download-artifact@v4
+        with:
+          name: wb2api-openwrt-25.12-x86_64
+          path: verify/sdk
+
+      - name: Download fast artifact (x86_64)
+        uses: actions/download-artifact@v4
+        with:
+          name: wb2api-openwrt-fast-x86_64
+          path: verify/fast
+
+      - name: Compare apk parity
+        run: |
+          chmod +x scripts/verify-apk-parity.sh
+          bash scripts/verify-apk-parity.sh verify/sdk verify/fast
