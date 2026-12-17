@@ -146,12 +146,14 @@ apk adbdump --format json dist-fast/luci-app-wb2api-1.0.0-r2.apk > /tmp/luci.jso
 python3 - <<'PY_EOF'
 import json
 d=json.load(open("/tmp/luci.json"))
-def walk(nodes):
+def walk(nodes, prefix=""):
     for n in nodes or []:
         if not isinstance(n,dict): continue
-        if n.get("name")=="luci.wb2api":
-            print("  mode:", oct(n.get("acl",{}).get("mode",0)), "size:", n.get("size"))
-        walk(n.get("children") or [])
+        name = n.get("name","")
+        full = prefix + "/" + name if name else prefix
+        if "wb2api" in full:
+            print("  path:", full, "mode:", oct(n.get("acl",{}).get("mode",0)), "size:", n.get("size"))
+        walk(n.get("children") or [], full)
 walk(d.get("paths") or [])
 PY_EOF
 DOCKER_EOF
