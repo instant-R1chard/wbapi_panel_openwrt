@@ -7,7 +7,8 @@
 					"status",
 					"overview",
 					"logs",
-					"config"
+					"config",
+					"config_full"
 				]
 			},
 			"uci": [ "wb2api" ]
@@ -20,7 +21,8 @@
 					"add_apikey",
 					"import",
 					"service",
-					"config_save"
+					"config_save",
+					"config_save_full"
 				]
 			}
 		}

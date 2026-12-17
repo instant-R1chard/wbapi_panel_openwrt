@@ -180,6 +180,14 @@ function cmdService(args) {
 	let action = args.action || "";
 	if (action != "start" && action != "stop" && action != "restart")
 		return { error: "非法操作" };
+	/* 手动启动即视为用户授权：把 UCI enabled 置 1，否则 init.d 的
+	 * start_service 里 enabled=0 会让 start 直接 return，按钮点了没反应。 */
+	if (action != "stop") {
+		let uci = cursor();
+		uci.load("wb2api");
+		uci.set("wb2api", "main", "enabled", "1");
+		uci.commit("wb2api");
+	}
 	execOutput(sprintf("%s %s >/dev/null 2>&1", INIT, action));
 	return { ok: true, action: action, running: isRunning() };
 }
@@ -228,6 +236,76 @@ function cmdConfigSave(args) {
 	return { ok: true, running: isRunning(), message: "配置已保存" };
 }
 
+/* Full gateway config via panel API (hot-applied by gateway, no restart).
+ * Returns the raw config JSON so the UI can edit schedule/alerting/listen. */
+function cmdConfigFull() {
+	let r = panelApi("GET", "/config", null);
+	if (r && r.error) return r;
+	if (!r || type(r) != "object") return { error: "无法读取网关配置" };
+	return { ok: true, config: r };
+}
+
+/* Save selected gateway settings through POST /panel/api/config.
+ * Only whitelisted keys are forwarded, merged into the existing config. */
+function cmdConfigSaveFull(args) {
+	let cur = panelApi("GET", "/config", null);
+	if (!cur || cur.error || type(cur) != "object") return { error: "读取当前配置失败" };
+
+	let next = cur;
+	// listen: 0.0.0.0:port or 127.0.0.1:port
+	if (args.listen != null && trimStr(args.listen) != "") {
+		let v = trimStr(args.listen);
+		if (!match(v, /^[^:]+:\d+$/)) return { error: "监听地址格式应为 地址:端口" };
+		next.listen = v;
+	}
+	// schedule booleans
+	let sched = next.schedule ?? {};
+	let toggles = {
+		checkin_enabled: args.checkin_enabled,
+		travel_enabled: args.travel_enabled,
+		keepalive_enabled: args.keepalive_enabled
+	};
+	for (let k in toggles) {
+		if (toggles[k] == null) continue;
+		sched[k] = (toggles[k] === true || toggles[k] === 1 || toggles[k] === "1") ? true : false;
+	}
+	// hours arrays: comma separated ints "9,21"
+	let hours = {
+		checkin_hours: args.checkin_hours,
+		travel_hours: args.travel_hours,
+		keepalive_hours: args.keepalive_hours
+	};
+	for (let k in hours) {
+		if (hours[k] == null) continue;
+		let arr = [];
+		let parts = split(trimStr(hours[k]), ",");
+		for (let i = 0; i < length(parts); i++) {
+			let n = int(trim(parts[i]));
+			if (n >= 0 && n <= 23) push(arr, n);
+		}
+		sched[k] = arr;
+	}
+	next.schedule = sched;
+
+	// alerting
+	let alert = next.alerting ?? {};
+	if (args.alerting_enabled != null)
+		alert.enabled = (args.alerting_enabled === true || args.alerting_enabled === 1 || args.alerting_enabled === "1") ? true : false;
+	if (args.webhook_url != null) alert.webhook_url = trimStr(args.webhook_url);
+	next.alerting = alert;
+
+	let body = sprintf("%J", next);
+	let r = panelApi("POST", "/config", body);
+	if (r && r.error) return r;
+	// keep local config.json listen in sync for our own proxy + init script
+	if (next.listen) {
+		let cfg = readConfig() ?? {};
+		cfg.listen = next.listen;
+		writeConfig(cfg);
+	}
+	return { ok: true, message: "配置已保存并热生效" };
+}
+
 const METHODS = {
 	status: cmdStatus,
 	overview: cmdOverview,
@@ -238,7 +316,9 @@ const METHODS = {
 	import: cmdImport,
 	service: cmdService,
 	config: cmdConfig,
-	config_save: cmdConfigSave
+	config_save: cmdConfigSave,
+	config_full: cmdConfigFull,
+	config_save_full: cmdConfigSaveFull
 };
 
 const SIGNATURES = {
@@ -251,7 +331,13 @@ const SIGNATURES = {
 	import: { text: "String" },
 	service: { action: "String" },
 	config: {},
-	config_save: { listen: "String", api_key: "String", enabled: "String", restart: "String" }
+	config_save: { listen: "String", api_key: "String", enabled: "String", restart: "String" },
+	config_full: {},
+	config_save_full: {
+		listen: "String", checkin_enabled: "String", travel_enabled: "String", keepalive_enabled: "String",
+		checkin_hours: "String", travel_hours: "String", keepalive_hours: "String",
+		alerting_enabled: "String", webhook_url: "String"
+	}
 };
 
 let argv = ARGV;
