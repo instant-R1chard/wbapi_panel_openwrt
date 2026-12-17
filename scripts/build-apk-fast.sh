@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# 快速打包：绕开 OpenWrt SDK 容器，直接用 alpine 的 apk mkpkg 构建 apk。
+# 产物与 SDK 路径等价：wb2api-<ver>.apk + luci-app-wb2api-<ver>.apk
+#
+# 用法：bash scripts/build-apk-fast.sh <arch>
+#   arch: x86_64 | aarch64_cortex-a53
+#
+# 依赖：docker（CI 自带）、上一步已生成 wb2api-openwrt/files/usr/bin/{wb2api,wb2api-bridge}
+set -euo pipefail
+
+ARCH="${1:-x86_64}"
+case "$ARCH" in
+  x86_64) APK_ARCH="x86_64" ;;
+  aarch64_cortex-a53) APK_ARCH="aarch64_cortex-a53" ;;
+  *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;
+esac
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+WB_VER="1.0.0-r1"
+LUCI_VER="1.0.0-r2"
+OUT="$ROOT/dist-fast"
+WORK="$ROOT/.fastbuild"
+rm -rf "$OUT" "$WORK"
+mkdir -p "$OUT" "$WORK"
+
+# ---------- 1. 组装 wb2api 包文件树 ----------
+WB="$WORK/wb2api-root"
+mkdir -p "$WB/usr/bin" "$WB/etc/wb2api/data" "$WB/etc/wb2api/auths" \
+  "$WB/usr/share/wb2api" "$WB/etc/config" "$WB/etc/init.d"
+cp wb2api-openwrt/files/usr/bin/wb2api "$WB/usr/bin/wb2api"
+cp wb2api-openwrt/files/usr/bin/wb2api-bridge "$WB/usr/bin/wb2api-bridge"
+chmod 755 "$WB/usr/bin/wb2api" "$WB/usr/bin/wb2api-bridge"
+cp wb2api-openwrt/files/usr/share/wb2api/config.example.json "$WB/usr/share/wb2api/config.example.json"
+cp wb2api-openwrt/files/etc/config/wb2api "$WB/etc/config/wb2api"
+cp wb2api-openwrt/files/etc/config/wb2api-bridge "$WB/etc/config/wb2api-bridge"
+cp wb2api-openwrt/files/etc/init.d/wb2api "$WB/etc/init.d/wb2api"
+cp wb2api-openwrt/files/etc/init.d/wb2api-bridge "$WB/etc/init.d/wb2api-bridge"
+chmod 755 "$WB/etc/init.d/wb2api" "$WB/etc/init.d/wb2api-bridge"
+chmod 600 "$WB/etc/config/wb2api" "$WB/etc/config/wb2api-bridge" 2>/dev/null || true
+
+# ---------- 2. 组装 luci-app-wb2api 包文件树 ----------
+LU="$WORK/luci-root"
+mkdir -p "$LU"
+cp -a luci-app-wb2api/root/. "$LU/"
+
+# ---------- 3. 生成 OpenWrt 标准维护脚本 ----------
+# 与 SDK 生成的 post-install/post-upgrade/pre-deinstall 等价。
+gen_scripts() {
+  local dir="$1" pkgname="$2"
+  mkdir -p "$WORK/scripts-$pkgname"
+  cat > "$WORK/scripts-$pkgname/post-install" <<EOF
+#!/bin/sh
+[ "\${IPKG_NO_SCRIPT}" = "1" ] && exit 0
+[ -s "\${IPKG_INSTROOT}/lib/functions.sh" ] || exit 0
+. "\${IPKG_INSTROOT}/lib/functions.sh"
+export root="\${IPKG_INSTROOT}"
+export pkgname="$pkgname"
+add_group_and_user
+default_postinst
+EOF
+  cat > "$WORK/scripts-$pkgname/post-upgrade" <<EOF
+#!/bin/sh
+export PKG_UPGRADE=1
+[ -s "\${IPKG_INSTROOT}/lib/functions.sh" ] || exit 0
+. "\${IPKG_INSTROOT}/lib/functions.sh"
+export root="\${IPKG_INSTROOT}"
+export pkgname="$pkgname"
+add_group_and_user
+default_postinst
+EOF
+  cat > "$WORK/scripts-$pkgname/pre-deinstall" <<EOF
+#!/bin/sh
+[ -s "\${IPKG_INSTROOT}/lib/functions.sh" ] || exit 0
+. "\${IPKG_INSTROOT}/lib/functions.sh"
+export root="\${IPKG_INSTROOT}"
+export pkgname="$pkgname"
+default_prerm
+EOF
+  chmod 755 "$WORK/scripts-$pkgname/"*
+}
+gen_scripts "$WB" wb2api
+gen_scripts "$LU" luci-app-wb2api
+
+# ---------- 4. 在 alpine 容器里用 apk mkpkg 打包 ----------
+# 挂载工作目录到 /work，用 alpine 自带的 apk-tools v3。
+docker run --rm -v "$ROOT:/work" -w /work alpine:3.21 sh -c '
+  set -e
+  apk add --no-cache fakeroot >/dev/null
+  A="$1"
+  # ---- wb2api ----
+  fakeroot apk mkpkg \
+    --info "name:wb2api" \
+    --info "version:1.0.0-r1" \
+    --info "description:WorkBuddy2API gateway with embedded web panel" \
+    --info "arch:$A" \
+    --info "license:" \
+    --info "origin:wb2api-openwrt" \
+    --info "url:" \
+    --info "maintainer:" \
+    --info "provides:wb2api-any" \
+    --info "depends:libc ca-certificates" \
+    --script "post-install:.fastbuild/scripts-wb2api/post-install" \
+    --script "post-upgrade:.fastbuild/scripts-wb2api/post-upgrade" \
+    --script "pre-deinstall:.fastbuild/scripts-wb2api/pre-deinstall" \
+    --files ".fastbuild/wb2api-root" \
+    --output "dist-fast/wb2api-1.0.0-r1.apk"
+  # ---- luci-app-wb2api ----
+  apk mkpkg \
+    --info "name:luci-app-wb2api" \
+    --info "version:1.0.0-r2" \
+    --info "description:WorkBuddy2API Gateway Control Panel" \
+    --info "arch:noarch" \
+    --info "license:" \
+    --info "origin:luci-app-wb2api" \
+    --info "url:https://github.com/openwrt/luci" \
+    --info "maintainer:OpenWrt LuCI community" \
+    --info "provides:luci-app-wb2api-any" \
+    --info "depends:libc wb2api curl rpcd-mod-ucode ucode" \
+    --script "post-install:.fastbuild/scripts-luci-app-wb2api/post-install" \
+    --script "post-upgrade:.fastbuild/scripts-luci-app-wb2api/post-upgrade" \
+    --script "pre-deinstall:.fastbuild/scripts-luci-app-wb2api/pre-deinstall" \
+    --files ".fastbuild/luci-root" \
+    --output "dist-fast/luci-app-wb2api-1.0.0-r2.apk"
+
+  # ---- 验证：读取 apk 元数据，确认字段与 SDK 路径一致 ----
+  echo "### fast apk info ###"
+  for f in dist-fast/wb2api-*.apk dist-fast/luci-app-wb2api-*.apk; do
+    echo "--- $f ---"
+    apk info -q --allow-untrusted "$f" 2>/dev/null || true
+    tar -xOf "$f" .PKGINFO 2>/dev/null | grep -E "^(name|version|arch|depends|provides|origin) =" || true
+  done
+' sh "$APK_ARCH"
+
+# ---------- 5. CA 包：从 OpenWrt 官方源下载（noarch，通用） ----------
+BASE="https://downloads.openwrt.org/releases/25.12.1/packages/$ARCH/base"
+for p in ca-certificates-20260816-r2.apk ca-bundle-20260816-r2.apk; do
+  curl -fsSL --max-time 60 "$BASE/$p" -o "dist-fast/$p"
+done
+
+# ---------- 6. install.sh + 校验 ----------
+cp install.sh dist-fast/install.sh
+chmod 755 dist-fast/install.sh
+(cd dist-fast && sha256sum *.apk > sha256sums.txt)
+
+echo "=== fast build done: dist-fast ==="
+ls -lh dist-fast

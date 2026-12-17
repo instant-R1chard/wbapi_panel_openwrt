@@ -188,3 +188,94 @@ jobs:
           name: wb2api-openwrt-25.12-${{ matrix.openwrt_arch }}
           path: dist/*
           if-no-files-found: error
+
+  # 并行快速构建：绕开 OpenWrt SDK 容器，用 alpine 的 apk mkpkg 直接打包。
+  # 与上面的 build job 并行跑，产物名为 wb2api-openwrt-fast-*，用于对比验证。
+  build-fast:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - openwrt_arch: x86_64
+            release_suffix: linux-amd64
+            elf_machine: 62
+            go_arch: amd64
+          - openwrt_arch: aarch64_cortex-a53
+            release_suffix: linux-arm64
+            elf_machine: 183
+            go_arch: arm64
+    steps:
+      - name: Checkout source via HTTPS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git clone --depth 1 https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git .
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Fetch upstream binary
+        env:
+          RELEASE_SUFFIX: ${{ matrix.release_suffix }}
+          ELF_MACHINE: ${{ matrix.elf_machine }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p wb2api-openwrt/files/usr/bin upstream-bin
+          python3 - <<'PY'
+          import hashlib, json, os, struct, urllib.request, zipfile
+          repo = os.environ["UPSTREAM_REPO"]; tag = os.environ["UPSTREAM_REF"]
+          suf = os.environ["RELEASE_SUFFIX"]; mach = int(os.environ["ELF_MACHINE"])
+          req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/tags/{tag}", headers={
+              "Accept": "application/vnd.github+json", "User-Agent": "wb2api-openwrt-ci",
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+          with urllib.request.urlopen(req, timeout=60) as r: rel = json.load(r)
+          name = f"wb2api-panel-{tag.lstrip('v')}-{suf}.zip"
+          asset = next((a for a in rel["assets"] if a["name"] == name), None)
+          if not asset: raise SystemExit(f"asset not found: {name}")
+          data = urllib.request.urlopen(asset["browser_download_url"], timeout=300).read()
+          expected = asset["digest"].split(":", 1)[1]
+          if hashlib.sha256(data).hexdigest() != expected: raise SystemExit("sha256 mismatch")
+          zp = os.path.join("upstream-bin", name)
+          open(zp, "wb").write(data)
+          with zipfile.ZipFile(zp) as z:
+              m = next((x for x in z.namelist() if x == "wb2api" or x.endswith("/wb2api")), None)
+              if not m: raise SystemExit("wb2api not found in zip")
+              payload = z.read(m)
+          if payload[:4] != b"\x7fELF": raise SystemExit("not ELF")
+          if struct.unpack_from("<H", payload, 18)[0] != mach: raise SystemExit("arch mismatch")
+          e_phoff = struct.unpack_from("<Q", payload, 0x20)[0]
+          e_phentsize = struct.unpack_from("<H", payload, 0x36)[0]
+          e_phnum = struct.unpack_from("<H", payload, 0x38)[0]
+          pt = [struct.unpack_from("<I", payload, e_phoff + i*e_phentsize)[0] for i in range(e_phnum)]
+          if 2 in pt or 3 in pt: raise SystemExit("dynamically linked")
+          open("wb2api-openwrt/files/usr/bin/wb2api", "wb").write(payload)
+          print("upstream binary OK", len(payload))
+          PY
+          chmod 755 wb2api-openwrt/files/usr/bin/wb2api
+
+      - name: Build webhook bridge
+        env:
+          GOARCH: ${{ matrix.go_arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p wb2api-openwrt/files/usr/bin
+          cd bridge
+          CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o ../wb2api-openwrt/files/usr/bin/wb2api-bridge .
+          cd ..
+          chmod 755 wb2api-openwrt/files/usr/bin/wb2api-bridge
+
+      - name: Fast package with apk mkpkg
+        run: bash scripts/build-apk-fast.sh ${{ matrix.openwrt_arch }}
+
+      - name: Upload fast artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wb2api-openwrt-fast-${{ matrix.openwrt_arch }}
+          path: dist-fast/*
+          if-no-files-found: error
