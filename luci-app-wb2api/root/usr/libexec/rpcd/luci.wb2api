@@ -101,6 +101,17 @@ function panelApi(method, path, body) {
 	try { return json(raw); } catch (e) { return { error: "网关响应不是合法 JSON", gateway_status: 0 }; }
 }
 
+/* GET /panel/api/config 返回的是包装结构：
+ * { ok, config:{...}, path, api_key_env_managed, environment_managed_fields }
+ * 而不是裸配置。统一在这里解包，避免把包装对象当成配置读写（否则
+ * schedule/alerting/listen 全取不到，保存也写不进真正的 config）。 */
+function panelConfig() {
+	let r = panelApi("GET", "/config", null);
+	if (!r || r.error || type(r) != "object") return r;
+	if (r.config != null && type(r.config) == "object") return r.config;
+	return r;
+}
+
 /* Multipart import: send pasted JSON as a file part to /import/cockpit. */
 function importCockpit(text) {
 	let addr = gatewayAddr();
@@ -239,7 +250,7 @@ function cmdConfigSave(args) {
 /* Full gateway config via panel API (hot-applied by gateway, no restart).
  * Returns the raw config JSON so the UI can edit schedule/alerting/listen. */
 function cmdConfigFull() {
-	let r = panelApi("GET", "/config", null);
+	let r = panelConfig();
 	if (r && r.error) return r;
 	if (!r || type(r) != "object") return { error: "无法读取网关配置" };
 	return { ok: true, config: r };
@@ -248,7 +259,7 @@ function cmdConfigFull() {
 /* Save selected gateway settings through POST /panel/api/config.
  * Only whitelisted keys are forwarded, merged into the existing config. */
 function cmdConfigSaveFull(args) {
-	let cur = panelApi("GET", "/config", null);
+	let cur = panelConfig();
 	if (!cur || cur.error || type(cur) != "object") return { error: "读取当前配置失败" };
 
 	let next = cur;
@@ -388,10 +399,11 @@ function cmdBridgeSave(args) {
 	execOutput(sprintf("%s reload >/dev/null 2>&1", BRIDGE_INIT));
 
 	// 把网关的 alerting.webhook_url 指向本机桥接器
-	let cur = panelApi("GET", "/config", null);
+	let cur = panelConfig();
 	if (cur && !cur.error && type(cur) == "object") {
 		let alert = cur.alerting ?? {};
-		alert.webhook_url = "http://127.0.0.1:" + listen.split(":")[1] + "/bridge";
+		let bm = match(listen, /:(\d+)$/);
+		alert.webhook_url = "http://127.0.0.1:" + (bm ? bm[1] : "7891") + "/bridge";
 		alert.enabled = true;
 		cur.alerting = alert;
 		panelApi("POST", "/config", sprintf("%J", cur));
