@@ -18,6 +18,7 @@ echo
 echo "=== 用 apk adbdump 对比元数据与文件树（alpine edge / apk-tools v3）==="
 docker run --rm -v "$ROOT:/work" -w /work alpine:edge sh -c '
   set -e
+  apk add --no-cache python3 >/dev/null
   SDK="$1"; FAST="$2"
   for pkg in wb2api luci-app-wb2api; do
     echo "########## $pkg ##########"
@@ -35,24 +36,33 @@ docker run --rm -v "$ROOT:/work" -w /work alpine:edge sh -c '
     echo "--- paths diff (空=一致) ---"
     python3 - <<PY
 import json
-def paths(p):
-    try:
-        d=json.load(open(p))
-        ps=d.get("paths",[]) or []
-        out=set()
-        for x in ps:
-            if isinstance(x,dict):
-                out.add(x.get("path") or x.get("name") or str(x))
-            else:
-                out.add(str(x))
+def flatten(node, prefix=""):
+    out = set()
+    if isinstance(node, list):
+        for x in node: out |= flatten(x, prefix)
         return out
+    if not isinstance(node, dict): return out
+    name = node.get("name", "")
+    full = (prefix.rstrip("/") + "/" + name) if name else prefix
+    if name and ("acl" in node or "size" in node or "hash" in node):
+        out.add(full)
+    for key in ("children", "files", "paths", "entries"):
+        if key in node: out |= flatten(node[key], full)
+    return out
+
+def load(p):
+    try:
+        d = json.load(open(p))
+        return flatten(d.get("paths", []), "")
     except Exception as e:
-        print("parse err",e); return set()
-a=paths("/tmp/sdk.json"); b=paths("/tmp/fast.json")
-print("SDK paths:",len(a),"FAST paths:",len(b))
-only_sdk=sorted(a-b); only_fast=sorted(b-a)
-print("only in SDK:",only_sdk)
-print("only in FAST:",only_fast)
+        print("parse err", e); return set()
+
+a = load("/tmp/sdk.json"); b = load("/tmp/fast.json")
+print("SDK files:", len(a), "FAST files:", len(b))
+only_sdk = sorted(a - b); only_fast = sorted(b - a)
+print("only in SDK:", only_sdk)
+print("only in FAST:", only_fast)
+print("PARITY:", "OK" if not only_sdk and not only_fast and a == b else "DIFF")
 PY
   done
 ' sh "$SDK_DIR" "$FAST_DIR"
