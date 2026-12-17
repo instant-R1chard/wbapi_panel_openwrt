@@ -6,6 +6,17 @@ PKG_RELEASE:=1
 
 include $(INCLUDE_DIR)/package.mk
 
+# Pure files package: the prebuilt binary is shipped under files/, no source to compile.
+define Build/Prepare
+endef
+
+define Build/Configure
+endef
+
+define Build/Compile
+endef
+
+
 define Package/wb2api
   SECTION:=net
   CATEGORY:=Network
