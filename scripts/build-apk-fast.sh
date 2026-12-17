@@ -85,7 +85,7 @@ gen_scripts "$LU" luci-app-wb2api
 
 # ---------- 4. 在 alpine 容器里用 apk mkpkg 打包 ----------
 # 挂载工作目录到 /work，用 alpine 自带的 apk-tools v3。
-docker run --rm -v "$ROOT:/work" -w /work alpine:3.21 sh -c '
+docker run --rm -v "$ROOT:/work" -w /work alpine:edge sh -c '
   set -e
   apk add --no-cache fakeroot >/dev/null
   A="$1"
@@ -124,13 +124,8 @@ docker run --rm -v "$ROOT:/work" -w /work alpine:3.21 sh -c '
     --files ".fastbuild/luci-root" \
     --output "dist-fast/luci-app-wb2api-1.0.0-r2.apk"
 
-  # ---- 验证：读取 apk 元数据，确认字段与 SDK 路径一致 ----
-  echo "### fast apk info ###"
-  for f in dist-fast/wb2api-*.apk dist-fast/luci-app-wb2api-*.apk; do
-    echo "--- $f ---"
-    apk info -q --allow-untrusted "$f" 2>/dev/null || true
-    tar -xOf "$f" .PKGINFO 2>/dev/null | grep -E "^(name|version|arch|depends|provides|origin) =" || true
-  done
+  echo "### built apks ###"
+  ls -lh dist-fast/*.apk
 ' sh "$APK_ARCH"
 
 # ---------- 5. CA 包：从 OpenWrt 官方源下载（noarch，通用） ----------
