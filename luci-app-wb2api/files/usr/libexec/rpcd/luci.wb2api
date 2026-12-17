@@ -1,0 +1,280 @@
+#!/usr/bin/ucode
+'use strict';
+
+/*
+ * rpcd ucode plugin for luci-app-wb2api (OpenWrt 25.12+).
+ *
+ * Contract: rpcd runs this script with `list` (print method signatures) or
+ * `call <method>` (read JSON args from stdin, print JSON result to stdout).
+ *
+ * All gateway panel API calls are made server-side from the router with the
+ * api_key read from /etc/wb2api/config.json, using curl (available on 25.12).
+ */
+
+import { readfile, writefile, unlink, popen } from "fs";
+import { cursor } from "uci";
+
+const CONFIG_FILE = "/etc/wb2api/config.json";
+const TEMPLATE = "/usr/share/wb2api/config.example.json";
+const INIT = "/etc/init.d/wb2api";
+
+function shQuote(s) {
+	return "'" + replace(`${s == null ? "" : s}`, /'/g, "'\\''") + "'";
+}
+
+function trimStr(s) {
+	return trim(`${s == null ? "" : s}`);
+}
+
+function execOutput(cmd) {
+	let p = popen(cmd, "r");
+	let out = p ? (p.read("all") ?? "") : "";
+	if (p) p.close();
+	return out;
+}
+
+function readConfig() {
+	let raw = readfile(CONFIG_FILE);
+	if (raw == null || raw == "") return null;
+	try { return json(raw); } catch (e) { return null; }
+}
+
+function writeConfig(cfg) {
+	let raw = sprintf("%J", cfg);
+	return writefile(CONFIG_FILE, raw) > 0;
+}
+
+function ensureConfig() {
+	if (readConfig() != null) return true;
+	let tpl = readfile(TEMPLATE);
+	if (tpl == null) return false;
+	let cfg = null;
+	try { cfg = json(tpl); } catch (e) { return false; }
+	if (!cfg) return false;
+	if (!cfg.listen) cfg.listen = "0.0.0.0:7863";
+	if (!cfg.api_key) cfg.api_key = "";
+	if (!cfg.auth_dir) cfg.auth_dir = "/etc/wb2api/auths";
+	if (!cfg.state_file) cfg.state_file = "/etc/wb2api/data/state.json";
+	return writeConfig(cfg);
+}
+
+/* Resolve gateway host:port from config.listen (bind addr -> connect addr). */
+function gatewayAddr() {
+	let cfg = readConfig() ?? {};
+	let listen = cfg.listen || "0.0.0.0:7863";
+	let m = match(listen, /^([^:]+):(\d+)$/);
+	let host = m ? m[1] : "127.0.0.1";
+	let port = m ? m[2] : "7863";
+	if (host == "0.0.0.0" || host == "::" || host == "*" || host == "") host = "127.0.0.1";
+	return host + ":" + port;
+}
+
+function apiKey() {
+	let cfg = readConfig() ?? {};
+	let key = trimStr(cfg.api_key);
+	if (key == "") {
+		let uci = cursor();
+		uci.load("wb2api");
+		key = trimStr(uci.get("wb2api", "main", "api_key"));
+	}
+	return key;
+}
+
+/* Generic panel API proxy. method: GET|POST|DELETE. body: JSON string or null.
+ * Returns parsed JSON object, or { error, gateway_status } on failure. */
+function panelApi(method, path, body) {
+	let addr = gatewayAddr();
+	let key = apiKey();
+	let auth = key != "" ? sprintf("-H 'Authorization: Bearer %s' ", key) : "";
+	let data = "";
+	let tmp = null;
+	if (body != null && body != "") {
+		tmp = trimStr(execOutput("mktemp /tmp/wb2api_rpc.XXXXXX 2>/dev/null"));
+		if (tmp == "" || writefile(tmp, body) <= 0) return { error: "无法创建临时请求文件", gateway_status: 0 };
+		data = sprintf("-H 'Content-Type: application/json' --data-binary '@%s' ", tmp);
+	}
+	let cmd = sprintf("curl -sS --connect-timeout 2 --max-time 15 %s-X %s %s'http://%s/panel/api%s' 2>/dev/null",
+		auth, method || "GET", data, addr, path);
+	let raw = execOutput(cmd);
+	if (tmp) unlink(tmp);
+	if (raw == null || trimStr(raw) == "") return { error: "网关未运行或无法连接", gateway_status: 0 };
+	try { return json(raw); } catch (e) { return { error: "网关响应不是合法 JSON", gateway_status: 0 }; }
+}
+
+/* Multipart import: send pasted JSON as a file part to /import/cockpit. */
+function importCockpit(text) {
+	let addr = gatewayAddr();
+	let key = apiKey();
+	let auth = key != "" ? sprintf("-H 'Authorization: Bearer %s' ", key) : "";
+	let tmp = trimStr(execOutput("mktemp /tmp/wb2api_import.XXXXXX 2>/dev/null"));
+	if (tmp == "" || writefile(tmp, text) <= 0) return { error: "无法创建临时导入文件" };
+	let cmd = sprintf("curl -sS --connect-timeout 2 --max-time 30 %s-F 'file=@%s;filename=accounts.json;type=application/json' 'http://%s/panel/api/import/cockpit' 2>/dev/null",
+		auth, tmp, addr);
+	let raw = execOutput(cmd);
+	unlink(tmp);
+	if (raw == null || trimStr(raw) == "") return { error: "导入失败：网关未运行" };
+	try { return json(raw); } catch (e) { return { error: "导入响应不是合法 JSON" }; }
+}
+
+function isRunning() {
+	return trimStr(execOutput("pidof wb2api >/dev/null 2>&1 && echo 1 || echo 0")) == "1";
+}
+
+function enabled() {
+	let uci = cursor();
+	uci.load("wb2api");
+	return uci.get("wb2api", "main", "enabled") != "0";
+}
+
+/* ------------------------- methods ------------------------- */
+
+function cmdStatus() {
+	let ov = panelApi("GET", "/overview", null);
+	let cfg = readConfig() ?? {};
+	return {
+		ok: true,
+		running: isRunning(),
+		enabled: enabled(),
+		version: ov && ov.version ? ov.version : null,
+		uptime_sec: ov && ov.uptime_sec ? ov.uptime_sec : 0,
+		auth_required: ov && ov.auth_required != null ? ov.auth_required : (trimStr(cfg.api_key) != ""),
+		listen: cfg.listen || ""
+	};
+}
+
+function cmdOverview() {
+	return panelApi("GET", "/overview", null);
+}
+
+function cmdLogs() {
+	return panelApi("GET", "/logs", null);
+}
+
+function cmdLoginStart(args) {
+	let site = args.site || "cn";
+	if (site != "cn" && site != "intl" && site != "workbuddy") site = "cn";
+	return panelApi("POST", "/login/start", sprintf("{ \"site\": %J }", site));
+}
+
+function cmdLoginPoll(args) {
+	let state = args.state || "";
+	if (state == "") return { error: "缺少 state" };
+	return panelApi("GET", "/login/poll?state=" + state, null);
+}
+
+function cmdAddApikey(args) {
+	let token = trimStr(args.access_token);
+	if (token == "") return { error: "请填写 API Key" };
+	let body = sprintf("{ \"access_token\": %J, \"nickname\": %J, \"uid\": %J }",
+		token, args.nickname || "", args.uid || "");
+	return panelApi("POST", "/accounts/add_apikey", body);
+}
+
+function cmdImport(args) {
+	let text = args.text || "";
+	if (trimStr(text) == "") return { error: "请粘贴账号 JSON" };
+	return importCockpit(text);
+}
+
+function cmdService(args) {
+	let action = args.action || "";
+	if (action != "start" && action != "stop" && action != "restart")
+		return { error: "非法操作" };
+	execOutput(sprintf("%s %s >/dev/null 2>&1", INIT, action));
+	return { ok: true, action: action, running: isRunning() };
+}
+
+function cmdConfig() {
+	if (!ensureConfig()) return { error: "配置不可用" };
+	let cfg = readConfig() ?? {};
+	return {
+		ok: true,
+		listen: cfg.listen || "",
+		api_key: cfg.api_key || "",
+		auth_dir: cfg.auth_dir || "",
+		state_file: cfg.state_file || "",
+		enabled: enabled(),
+		running: isRunning()
+	};
+}
+
+function cmdConfigSave(args) {
+	let listen = trimStr(args.listen);
+	if (!match(listen, /^[^:]+:\d+$/)) return { error: "监听地址格式应为 地址:端口" };
+	let api_key = trimStr(args.api_key);
+	if (api_key != "" && !match(api_key, /^[\w\-_.]+$/)) return { error: "API 密钥含非法字符" };
+	let en = args.enabled === "1" || args.enabled === true ? "1" : "0";
+
+	if (!ensureConfig()) return { error: "配置不可用" };
+	let cfg = readConfig();
+	cfg.listen = listen;
+	cfg.api_key = api_key;
+	if (!cfg.auth_dir) cfg.auth_dir = "/etc/wb2api/auths";
+	if (!cfg.state_file) cfg.state_file = "/etc/wb2api/data/state.json";
+	if (!writeConfig(cfg)) return { error: "无法写入配置" };
+
+	let uci = cursor();
+	uci.load("wb2api");
+	uci.set("wb2api", "main", "listen", listen);
+	uci.set("wb2api", "main", "api_key", api_key);
+	uci.set("wb2api", "main", "enabled", en);
+	uci.commit("wb2api");
+
+	if (en == "0" && isRunning())
+		execOutput(sprintf("%s stop >/dev/null 2>&1", INIT));
+	else if (en == "1" && (args.restart === "1" || !isRunning()))
+		execOutput(sprintf("%s restart >/dev/null 2>&1", INIT));
+
+	return { ok: true, running: isRunning(), message: "配置已保存" };
+}
+
+const METHODS = {
+	status: cmdStatus,
+	overview: cmdOverview,
+	logs: cmdLogs,
+	login_start: cmdLoginStart,
+	login_poll: cmdLoginPoll,
+	add_apikey: cmdAddApikey,
+	import: cmdImport,
+	service: cmdService,
+	config: cmdConfig,
+	config_save: cmdConfigSave
+};
+
+const SIGNATURES = {
+	status: {},
+	overview: {},
+	logs: {},
+	login_start: { site: "String" },
+	login_poll: { state: "String" },
+	add_apikey: { access_token: "String", nickname: "String", uid: "String" },
+	import: { text: "String" },
+	service: { action: "String" },
+	config: {},
+	config_save: { listen: "String", api_key: "String", enabled: "String", restart: "String" }
+};
+
+let argv = ARGV;
+switch (argv[0]) {
+	case "list":
+		print(sprintf("%J", SIGNATURES), "\n");
+		break;
+	case "call": {
+		let method = argv[1];
+		let input = json(readfile("/dev/stdin") ?? "{}") ?? {};
+		let fn = METHODS[method];
+		if (!fn) {
+			print(sprintf("%J", { error: "Unknown method", code: "unknown_method" }), "\n");
+		} else {
+			try {
+				print(sprintf("%J", fn(input)), "\n");
+			} catch (e) {
+				print(sprintf("%J", { error: `${e}`, code: "rpc_exception" }), "\n");
+			}
+		}
+		break;
+	}
+	default:
+		warn(`Usage: ${argv[0]} {list|call <method>}\n`);
+		exit(1);
+}

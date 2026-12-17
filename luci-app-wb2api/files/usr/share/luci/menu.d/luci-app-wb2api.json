@@ -1,0 +1,24 @@
+{
+	"admin/services/wb2api": {
+		"title": "WB2API 网关",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "wb2api/dashboard"
+		},
+		"depends": {
+			"acl": [ "luci-app-wb2api" ]
+		}
+	},
+	"admin/services/wb2api/settings": {
+		"title": "设置",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "wb2api/settings"
+		},
+		"depends": {
+			"acl": [ "luci-app-wb2api" ]
+		}
+	}
+}

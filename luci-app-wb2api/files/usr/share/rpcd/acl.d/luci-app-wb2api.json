@@ -1,0 +1,28 @@
+{
+	"luci-app-wb2api": {
+		"description": "Permissions for WB2API gateway LuCI app",
+		"read": {
+			"ubus": {
+				"luci.wb2api": [
+					"status",
+					"overview",
+					"logs",
+					"config"
+				]
+			},
+			"uci": [ "wb2api" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.wb2api": [
+					"login_start",
+					"login_poll",
+					"add_apikey",
+					"import",
+					"service",
+					"config_save"
+				]
+			}
+		}
+	}
+}
