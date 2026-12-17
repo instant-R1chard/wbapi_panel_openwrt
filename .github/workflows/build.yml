@@ -135,27 +135,23 @@ jobs:
           NO_SHFMT_CHECK: "1"
           V: "s"
 
-      - name: Upload SDK build logs (always)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: sdk-logs-${{ matrix.openwrt_arch }}
-          path: |
-            logs/
-            bin/
-          if-no-files-found: warn
-
       - name: Collect apk artifacts
         run: |
           set -euo pipefail
           mkdir -p dist
-          find bin -type f -name '*.apk' -print -exec cp {} dist/ \;
+          # 只拷贝本插件 + 离线所需的 CA 包；curl/openssl/libc/rpcd 等常见依赖由目标机软件源提供
+          found=0
+          for pattern in 'wb2api-*.apk' 'luci-app-wb2api-*.apk' 'ca-certificates-*.apk' 'ca-bundle-*.apk'; do
+            for f in bin/packages/*/*/$pattern; do
+              [ -f "$f" ] || continue
+              cp "$f" dist/
+              found=1
+            done
+          done
           cp install.sh dist/
           chmod 755 dist/install.sh
           ls -lh dist
-          test -n "$(find dist -type f -name '*.apk' -print -quit)" || {
-            echo "no .apk produced" >&2; exit 1;
-          }
+          [ "$found" -eq 1 ] || { echo "no plugin apk produced" >&2; exit 1; }
 
       - name: Checksums
         run: |
