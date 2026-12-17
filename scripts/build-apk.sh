@@ -143,6 +143,9 @@ ls -lh dist-fast/*.apk
 # 自检：确认 rpcd 插件在 apk 内是 0755（rpcd 只加载可执行脚本）
 echo "### rpcd plugin mode in apk ###"
 apk adbdump --format json dist-fast/luci-app-wb2api-1.0.0-r2.apk > /tmp/luci.json
+echo "### full paths dump (first 4000 chars) ###"
+head -c 4000 /tmp/luci.json
+echo
 python3 - <<'PY_EOF'
 import json
 d=json.load(open("/tmp/luci.json"))
