@@ -128,7 +128,7 @@ jobs:
         env:
           CONTAINER: ghcr.io/openwrt/sdk
           ARCH: ${{ matrix.sdk_arch }}
-          PACKAGES: "wb2api luci-app-wb2api"
+          PACKAGES: "wb2api-openwrt luci-app-wb2api"
           NO_REFRESH_CHECK: "1"
           NO_SHFMT_CHECK: "1"
 
