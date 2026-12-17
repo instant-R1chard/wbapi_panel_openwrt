@@ -132,19 +132,15 @@ jobs:
           NO_REFRESH_CHECK: "1"
           NO_SHFMT_CHECK: "1"
 
-      - name: Dump SDK build logs to summary
+      - name: Upload SDK build logs (always)
         if: always()
-        run: |
-          {
-            echo "## SDK build diagnostics"
-            echo "### logs"
-            find . -path '*/logs/*' -type f 2>/dev/null | while read f; do
-              echo "----- $f -----"
-              tail -n 200 "$f"
-            done
-            echo "### bin tree"
-            find bin -maxdepth 5 -type f 2>/dev/null | head -80 || true
-          } >> "$GITHUB_STEP_SUMMARY"
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-logs-${{ matrix.openwrt_arch }}
+          path: |
+            logs/
+            bin/
+          if-no-files-found: warn
 
       - name: Collect apk artifacts
         run: |
