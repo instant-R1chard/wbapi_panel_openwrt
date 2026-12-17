@@ -25,7 +25,7 @@
 - 网关本体（上游预编译静态二进制）以 `wb2api` 包安装
 - `luci-app-wb2api` 提供 LuCI 网页面板（服务状态 / 积分概览 / 运行日志）
 - 一键安装脚本 + CA 证书随包，离线可装
-- GitHub Actions 用 OpenWrt 官方 SDK 容器构建 apk，x86_64 / aarch64_cortex-a53 双架构
+- GitHub Actions 用 alpine 的 `apk mkpkg` 直接打包 apk（约 35 秒），x86_64 / aarch64_cortex-a53 双架构
 
 > 本仓库不修改上游网关代码，只做 OpenWrt 打包与 LuCI 集成。网关的功能、鉴权、任务调度均由上游实现，详见 [上游 README](https://github.com/misakano7545/workbuddy2api-panel#readme)。
 
@@ -45,7 +45,7 @@
 
 ```
 .
-├── .github/workflows/build.yml       # CI：下载上游二进制 + Go 交叉编译 + SDK 容器构建 apk
+├── .github/workflows/build.yml       # CI：下载上游二进制 + Go 交叉编译 + apk mkpkg 打包
 ├── bridge/                           # webhook 桥接器（Go 源码，纯标准库）
 │   ├── main.go
 │   └── go.mod
@@ -60,6 +60,7 @@
 │       ├── etc/init.d/{wb2api,wb2api-bridge}
 │       ├── etc/config/{wb2api,wb2api-bridge}
 │       └── usr/share/wb2api/config.example.json
+├── scripts/build-apk.sh              # apk 打包脚本（alpine 容器 + apk mkpkg）
 ├── install.sh                        # 一键安装脚本（相对路径）
 └── README.md
 ```
@@ -130,14 +131,15 @@ sh install.sh
 
 CI 流程（`.github/workflows/build.yml`）：
 
-1. **取上游二进制**：从上游 Release 下载预编译包，校验 sha256 + ELF 架构 + 静态链接
-2. **编译桥接器**：`setup-go` + `CGO_ENABLED=0 GOOS=linux GOARCH=<arch> go build`
-3. **SDK 容器构建**：`openwrt/gh-action-sdk@main` 在官方 SDK 容器里 `make package/.../compile`
-4. **收集产物**：只打包本插件的 4 个 apk + 安装脚本 + 校验清单
+1. **取上游二进制**：从上游 Release 下载预编译包，校验 sha256 + ELF 架构 + 静态链接（~1 秒）
+2. **编译桥接器**：`setup-go` + `CGO_ENABLED=0 GOOS=linux GOARCH=<arch> go build`（~8 秒）
+3. **打包**：`scripts/build-apk.sh` 用 alpine edge 容器的 `apk mkpkg` 生成 apk v3 包（~25 秒）
+4. **CA 包**：从 OpenWrt 官方源下载 noarch 的 ca-certificates / ca-bundle
+5. **收集产物**：4 个 apk + 安装脚本 + 校验清单
 
-说明：慢的是 SDK 容器的 `feeds update -a` 和依赖闭包编译（ca-certificates / curl / ucode / rpcd-mod-ucode 等），不是插件代码本身。
+总计约 **35 秒**（旧 SDK 容器路径需 4-6 分钟，慢在 `feeds update -a` 与依赖闭包编译）。已通过 `apk adbdump` 对比验证：快速路径产物与 OpenWrt SDK 产物在元数据与文件树上完全等价。
 
-本地复现需 `podman` 或 `docker`，并准备对应架构的 OpenWrt 25.12 SDK。
+本地复现需 `docker`（用于 alpine 容器的 apk mkpkg）。
 
 ## 安全建议
 
@@ -154,7 +156,7 @@ CI 流程（`.github/workflows/build.yml`）：
 
 - [misakano7545/workbuddy2api-panel](https://github.com/misakano7545/workbuddy2api-panel) — 网关本体，本插件的上游
 - [OpenWrt](https://openwrt.org/) / [LuCI](https://github.com/openwrt/luci) — 25.12 原生 apk + ucode/JS 栈
-- [openwrt/gh-action-sdk](https://github.com/openwrt/gh-action-sdk) — 官方 SDK 构建容器
+- [apk-tools](https://gitlab.alpinelinux.org/alpine/apk-tools) — apk v3 打包工具（alpine edge 自带）
 - [WxPusher](https://wxpusher.zjiecode.com/) — 推送通道
 
 ## License

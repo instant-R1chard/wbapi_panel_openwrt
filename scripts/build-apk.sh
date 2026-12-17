@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 快速打包：绕开 OpenWrt SDK 容器，直接用 alpine 的 apk mkpkg 构建 apk。
+# 构建 OpenWrt 25.12 apk：用 alpine 的 apk mkpkg 直接打包（v3 格式）。
 # 产物与 SDK 路径等价：wb2api-<ver>.apk + luci-app-wb2api-<ver>.apk
 #
 # 用法：bash scripts/build-apk-fast.sh <arch>
