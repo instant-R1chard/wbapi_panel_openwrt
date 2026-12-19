@@ -476,24 +476,22 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 		_('从 GitHub Release 检查并更新；luci 面板与网关二进制可分别更新。国内网络建议填 GitHub 代理前缀。')
 	]));
 	var uProxy = E('input', { 'type': 'text', 'value': '', 'style': 'width:320px', 'placeholder': 'https://ghproxy.net/' });
-	var uRepo = E('input', { 'type': 'text', 'value': 'instant-R1chard/wbapi_panel_openwrt', 'style': 'width:260px' });
 	var uMsg = E('span', { 'class': 'wb2-sub' });
 	var uVerBox = E('div', { 'class': 'wb2-sub', 'style': 'margin:8px 0' }, [ _('当前版本：读取中…') ]);
 	var uLatest = null;
 
-	// 读更新配置
+	// 读更新配置（仓库地址固定，无需用户填）
 	callUpdateConfig().then(function(d) {
 		if (d && !d.error) {
 			uProxy.value = d.proxy || '';
-			if (d.repo) uRepo.value = d.repo;
 			uVerBox.textContent = _('当前版本：网关 ') + (d.wb_ver || '—') + _(' · LuCI ') + (d.luci_ver || '—');
 		}
 	});
 
-	var uSaveCfg = E('button', { 'class': 'btn' }, [ _('保存更新源') ]);
+	var uSaveCfg = E('button', { 'class': 'btn' }, [ _('保存代理') ]);
 	uSaveCfg.onclick = function() {
 		uMsg.textContent = _('保存中…');
-		callUpdateConfigSave(uProxy.value.trim(), uRepo.value.trim()).then(function(d) {
+		callUpdateConfigSave(uProxy.value.trim(), '').then(function(d) {
 			uMsg.textContent = (d && d.error) || (d && d.message || _('已保存'));
 		});
 	};
@@ -537,9 +535,17 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 		return btn;
 	}
 
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('GitHub 代理') ]), uProxy, E('span', { 'class': 'wb2-hint' }, [ _('留空=直连') ]) ]));
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('仓库') ]), uRepo, uSaveCfg ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('GitHub 代理') ]), uProxy, uSaveCfg, E('span', { 'class': 'wb2-hint' }, [ _('留空=直连') ]) ]));
 	host.appendChild(uVerBox);
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ uCheck, installBtn('wb'), installBtn('luci') ]));
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ uMsg ]));
+	host.appendChild(E('div', { 'class': 'wb2-sep' }, [ _('鸣谢') ]));
+	host.appendChild(E('div', { 'class': 'wb2-sub' }, [
+		_('本插件：'),
+		E('a', { 'href': 'https://github.com/instant-R1chard/wbapi_panel_openwrt', 'target': '_blank' }, [ 'instant-R1chard/wbapi_panel_openwrt' ])
+	]));
+	host.appendChild(E('div', { 'class': 'wb2-sub' }, [
+		_('上游网关（二进制来源）：'),
+		E('a', { 'href': 'https://github.com/misakano7545/workbuddy2api-panel', 'target': '_blank' }, [ 'misakano7545/workbuddy2api-panel' ])
+	]));
 }
