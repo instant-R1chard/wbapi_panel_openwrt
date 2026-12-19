@@ -12,7 +12,7 @@ on:
         required: false
         default: 'v2026.12.16.1225'
       release_version:
-        description: 'Version for Release (e.g. 1.0.0-r1). Empty = dev 1.0.0-r0'
+        description: 'Version for Release (e.g. 1.0.0-r4). Empty = dev 1.0.0-r3'
         required: false
         default: ''
       publish_release:
@@ -59,14 +59,14 @@ jobs:
         with:
           go-version: '1.21'
 
-      # 构建前注入版本号：push/PR 固定开发版 1.0.0-r0；手动触发可填版本
+      # 构建前注入版本号：push/PR 固定开发版 1.0.0-r3；手动触发可填版本
       - name: Inject version
         env:
           RELEASE_VERSION: ${{ github.event.inputs.release_version }}
         run: |
           set -euo pipefail
-          V="${RELEASE_VERSION:-1.0.0-r0}"
-          if [ -z "$V" ]; then V="1.0.0-r0"; fi
+          V="${RELEASE_VERSION:-1.0.0-r3}"
+          if [ -z "$V" ]; then V="1.0.0-r3"; fi
           printf 'WB_VER=%s\nLUCI_VER=%s\n' "$V" "$V" > version.env
           echo "injected version: $V"
           cat version.env
@@ -191,7 +191,7 @@ jobs:
           UPSTREAM_REF: ${{ env.UPSTREAM_REF }}
         run: |
           set -euo pipefail
-          V="${RELEASE_VERSION:-1.0.0-r0}"
+          V="${RELEASE_VERSION:-1.0.0-r3}"
           mkdir -p release
           for d in artifacts/*/; do
             arch=$(basename "$d" | sed 's/wb2api-openwrt-25\.12-//')
@@ -202,7 +202,7 @@ jobs:
           # 生成版本清单，供面板检查更新用
           python3 - <<'PY'
           import json, os, glob
-          v = os.environ.get("RELEASE_VERSION") or "1.0.0-r0"
+          v = os.environ.get("RELEASE_VERSION") or "1.0.0-r3"
           upstream = os.environ.get("UPSTREAM_REF", "")
           assets = sorted(os.path.basename(p) for p in glob.glob("release/*.apk"))
           manifest = {
@@ -224,7 +224,7 @@ jobs:
           RELEASE_VERSION: ${{ github.event.inputs.release_version }}
         run: |
           set -euo pipefail
-          V="${RELEASE_VERSION:-1.0.0-r0}"
+          V="${RELEASE_VERSION:-1.0.0-r3}"
           TAG="v${V}"
           gh release create "$TAG" release/* \
             --title "wb2api OpenWrt $V" \

@@ -23,8 +23,8 @@ cd "$ROOT"
 if [ -f version.env ]; then
   . ./version.env
 fi
-WB_VER="${WB_VER:-1.0.0-r0}"
-LUCI_VER="${LUCI_VER:-1.0.0-r0}"
+WB_VER="${WB_VER:-1.0.0-r3}"
+LUCI_VER="${LUCI_VER:-1.0.0-r3}"
 export WB_VER LUCI_VER
 OUT="$ROOT/dist-fast"
 WORK="$ROOT/.fastbuild"
