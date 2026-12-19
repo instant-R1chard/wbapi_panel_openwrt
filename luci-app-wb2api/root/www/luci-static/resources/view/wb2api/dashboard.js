@@ -102,7 +102,6 @@ var STYLE = [
 	'.wb2-value{font-size:30px;font-weight:600;color:var(--text-color-high,currentColor);margin:6px 0}' +
 	'.wb2-sub{font-size:12px;color:var(--text-color-medium,currentColor)}' +
 	'.wb2-actions{margin:6px 0;display:flex;gap:8px;flex-wrap:wrap}' +
-	'.wb2-set-toggle{display:block;font-size:13px;color:var(--primary-color-medium,#4da3ff);text-decoration:none;margin:10px 0 6px}' +
 	'.wb2-pool-tags{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}' +
 	'.wb2-tag{background:var(--background-color-low,transparent);border:1px solid var(--border-color,currentColor);border-radius:6px;padding:6px 12px;font-size:13px;color:var(--text-color-high,currentColor)}' +
 	'.wb2-table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}' +
@@ -134,7 +133,7 @@ return view.extend({
 		var tabs = [
 			{ id: 'status', title: _('服务状态') },
 			{ id: 'credits', title: _('积分概览') },
-			{ id: 'logs', title: _('运行日志') }
+			{ id: 'settings', title: _('设置') }
 		];
 		var tabBar = E('div', { 'class': 'wb2-tabs' });
 		var panes = {};
@@ -168,15 +167,15 @@ return view.extend({
 			E('div', { 'class': 'wb2-actions' }, [ runBtn, E('button', { 'class': 'btn', 'click': openPanel }, [ _('访问 Web 面板') ]) ])
 		]));
 
-		var setToggle = E('a', { 'href': 'javascript:void(0)', 'class': 'wb2-set-toggle' }, [ '▸ ' + _('设置') ]);
-		var setBody = E('div', { 'style': 'display:none' });
-		setToggle.onclick = function() {
-			var open = setBody.style.display === 'none';
-			setBody.style.display = open ? 'block' : 'none';
-			setToggle.textContent = (open ? '▾ ' : '▸ ') + _('设置');
-		};
-		panes.status.appendChild(E('div', { 'class': 'cbi-section' }, [ setToggle, setBody ]));
-		buildSettings(setBody, cfg, cfgData.error, status, bridge, bridge.error);
+		/* 运行日志并入服务状态，作为一个板块 */
+		var logBox = E('pre', { 'id': 'wb2-logs', 'class': 'wb2-log' }, [ _('加载中…') ]);
+		panes.status.appendChild(E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, [ _('运行日志') ]),
+			E('button', { 'class': 'btn', 'click': refreshLogs }, [ _('刷新') ]), logBox
+		]));
+
+		/* pane 3：设置（独立标签页） */
+		buildSettings(panes.settings, cfg, cfgData.error, status, bridge, bridge.error);
 
 		/* pane 2 */
 		var poolCards = E('div', { 'class': 'wb2-grid' }, [
@@ -202,17 +201,10 @@ return view.extend({
 			E('h3', {}, [ _('账号池与积分') ]), poolCards, poolTags, realmCards, accTable
 		]));
 
-		/* pane 3 */
-		var logBox = E('pre', { 'id': 'wb2-logs', 'class': 'wb2-log' }, [ _('加载中…') ]);
-		panes.logs.appendChild(E('div', { 'class': 'cbi-section' }, [
-			E('h3', {}, [ _('运行日志') ]),
-			E('button', { 'class': 'btn', 'click': refreshLogs }, [ _('刷新') ]), logBox
-		]));
-
 		var view = E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, [ _('WorkBuddy2API 网关') ]),
-			E('div', { 'class': 'cbi-map-descr' }, [ _('服务状态 / 积分概览 / 运行日志') ]),
-			tabBar, panes.status, panes.credits, panes.logs
+			E('div', { 'class': 'cbi-map-descr' }, [ _('服务状态 / 积分概览 / 设置') ]),
+			tabBar, panes.status, panes.credits, panes.settings
 		]);
 		view.appendChild(E('style', {}, [ STYLE ]));
 
@@ -239,7 +231,14 @@ function renderStatus(d) {
 	run.textContent = d.running ? _('运行中') : _('已停止');
 	run.style.color = d.running ? 'var(--success-color-high)' : 'var(--error-color-high)';
 	var ver = document.getElementById('wb2-ver');
-	if (ver) ver.textContent = (d.version ? _('版本 ') + d.version + ' · ' : '') + (d.uptime_sec ? _('已运行 ') + Math.floor(d.uptime_sec / 60) + _(' 分钟') : '');
+	if (ver) {
+		var up = '';
+		if (d.uptime_sec) {
+			var days = d.uptime_sec / 86400;
+			up = _('已运行 ') + (days < 1 ? days.toFixed(1) : Math.floor(days)) + _(' 天');
+		}
+		ver.textContent = (d.version ? _('版本 ') + d.version + ' · ' : '') + up;
+	}
 	var btn = document.getElementById('wb2-run-btn');
 	if (btn) {
 		btn.textContent = d.running ? _('停止服务') : _('启动服务');
