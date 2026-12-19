@@ -156,8 +156,15 @@ PY_EOF
 DOCKER_EOF
 
 # ---------- 6. CA 包：从 OpenWrt 官方源下载（noarch，通用） ----------
+# 版本号随源更新（如 20260816-r2 → 20261130-r1），写死会 404，这里动态发现。
 BASE="https://downloads.openwrt.org/releases/25.12.1/packages/$ARCH/base"
-for p in ca-certificates-20260816-r2.apk ca-bundle-20260816-r2.apk; do
+INDEX=$(curl -fsSL --max-time 60 "$BASE/" | grep -oE 'ca-(certificates|bundle)-[0-9]+-r[0-9]+\.apk' | sort -u)
+CA_CERT=$(echo "$INDEX" | grep '^ca-certificates-' | head -1)
+CA_BUNDLE=$(echo "$INDEX" | grep '^ca-bundle-' | head -1)
+[ -n "$CA_CERT" ] || { echo "找不到 ca-certificates 包" >&2; exit 1; }
+[ -n "$CA_BUNDLE" ] || { echo "找不到 ca-bundle 包" >&2; exit 1; }
+for p in "$CA_CERT" "$CA_BUNDLE"; do
+  echo "下载 CA 包: $p"
   curl -fsSL --max-time 60 "$BASE/$p" -o "dist-fast/$p"
 done
 
