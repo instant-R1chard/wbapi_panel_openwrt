@@ -89,28 +89,33 @@ function statCard(label, value, sub) {
 	]);
 }
 
+/* 全部使用 LuCI bootstrap 主题的语义 CSS 变量，
+ * 浅色/深色由 :root[data-darkmode="true"] 自动切换，无需硬编码颜色。
+ * 每个 var() 带中性兜底：非 bootstrap 主题下退回继承色，不会白底白字。 */
 var STYLE = [
-	'.wb2-tabs{display:flex;gap:0;border-bottom:1px solid #444;margin:10px 0 16px}' +
-	'.wb2-tab{padding:8px 18px;color:#aaa;text-decoration:none;border-bottom:2px solid transparent}' +
-	'.wb2-tab.active{color:#fff;border-bottom-color:#4da3ff;font-weight:600}' +
+	'.wb2-tabs{display:flex;gap:0;border-bottom:1px solid var(--border-color,currentColor);margin:10px 0 16px}' +
+	'.wb2-tab{padding:8px 18px;color:var(--text-color-medium,currentColor);text-decoration:none;border-bottom:2px solid transparent}' +
+	'.wb2-tab.active{color:var(--text-color-high,currentColor);border-bottom-color:var(--primary-color-medium,#4da3ff);font-weight:600}' +
 	'.wb2-grid{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px}' +
-	'.wb2-card{flex:1 1 200px;background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px 16px;min-width:180px}' +
-	'.wb2-label{font-size:12px;color:#8b949e}.wb2-value{font-size:30px;font-weight:600;color:#fff;margin:6px 0}' +
-	'.wb2-sub{font-size:12px;color:#8b949e}' +
+	'.wb2-card{flex:1 1 200px;background:var(--background-color-low,transparent);border:1px solid var(--border-color,currentColor);border-radius:8px;padding:14px 16px;min-width:180px}' +
+	'.wb2-label{font-size:12px;color:var(--text-color-medium,currentColor)}' +
+	'.wb2-value{font-size:30px;font-weight:600;color:var(--text-color-high,currentColor);margin:6px 0}' +
+	'.wb2-sub{font-size:12px;color:var(--text-color-medium,currentColor)}' +
 	'.wb2-actions{margin:6px 0;display:flex;gap:8px;flex-wrap:wrap}' +
-	'.wb2-set-toggle{display:block;font-size:13px;color:#4da3ff;text-decoration:none;margin:10px 0 6px}' +
+	'.wb2-set-toggle{display:block;font-size:13px;color:var(--primary-color-medium,#4da3ff);text-decoration:none;margin:10px 0 6px}' +
 	'.wb2-pool-tags{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}' +
-	'.wb2-tag{background:#21262d;border:1px solid #30363d;border-radius:6px;padding:6px 12px;font-size:13px;color:#c9d1d9}' +
+	'.wb2-tag{background:var(--background-color-low,transparent);border:1px solid var(--border-color,currentColor);border-radius:6px;padding:6px 12px;font-size:13px;color:var(--text-color-high,currentColor)}' +
 	'.wb2-table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}' +
-	'.wb2-table th{text-align:left;color:#8b949e;font-weight:400;border-bottom:1px solid #30363d;padding:8px}' +
-	'.wb2-table td{border-bottom:1px solid #21262d;padding:8px;color:#c9d1d9}' +
-	'.wb2-pill{display:inline-block;background:#1a3a2a;color:#3fb950;border-radius:10px;padding:2px 10px;font-size:12px}' +
-	'.wb2-pill.warn{background:#3a2a1a;color:#d29922}.wb2-pill.off{background:#3a1a1a;color:#f85149}' +
-	'.wb2-log{background:#0d1117;color:#8b949e;border:1px solid #30363d;border-radius:6px;padding:10px;max-height:420px;overflow:auto;font-size:12px;line-height:1.5}' +
-	'.wb2-field{margin:6px 0}.wb2-field label{display:inline-block;width:140px;color:#c9d1d9;vertical-align:middle}' +
-	'.wb2-field input[type=text],.wb2-field input[type=password],.wb2-field input[type=number],.wb2-field select{background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:4px;padding:4px 8px}' +
-	'.wb2-hint{font-size:12px;color:#8b949e;margin-left:148px}' +
-	'.wb2-sep{border-top:1px solid #30363d;margin:14px 0 10px;padding-top:8px;color:#8b949e;font-size:12px}'
+	'.wb2-table th{text-align:left;color:var(--text-color-medium,currentColor);font-weight:400;border-bottom:1px solid var(--border-color,currentColor);padding:8px}' +
+	'.wb2-table td{border-bottom:1px solid var(--border-color,currentColor);padding:8px;color:var(--text-color-high,currentColor)}' +
+	'.wb2-pill{display:inline-block;background:var(--success-color-low,transparent);color:var(--success-color-high,inherit);border-radius:10px;padding:2px 10px;font-size:12px}' +
+	'.wb2-pill.warn{background:var(--background-color-low,transparent);color:var(--warn-color-high,inherit)}' +
+	'.wb2-pill.off{background:var(--error-color-low,transparent);color:var(--error-color-high,inherit)}' +
+	'.wb2-log{background:var(--background-color-low,transparent);color:var(--text-color-medium,currentColor);border:1px solid var(--border-color,currentColor);border-radius:6px;padding:10px;max-height:420px;overflow:auto;font-size:12px;line-height:1.5}' +
+	'.wb2-field{margin:6px 0}.wb2-field label{display:inline-block;width:140px;color:var(--text-color-high,currentColor);vertical-align:middle}' +
+	'.wb2-field input[type=text],.wb2-field input[type=password],.wb2-field input[type=number],.wb2-field select{background:var(--background-color-medium,transparent);color:var(--text-color-high,currentColor);border:1px solid var(--border-color,currentColor);border-radius:4px;padding:4px 8px}' +
+	'.wb2-hint{font-size:12px;color:var(--text-color-medium,currentColor);margin-left:148px}' +
+	'.wb2-sep{border-top:1px solid var(--border-color,currentColor);margin:14px 0 10px;padding-top:8px;color:var(--text-color-medium,currentColor);font-size:12px}'
 ].join('');
 
 return view.extend({
@@ -232,7 +237,7 @@ function renderStatus(d) {
 	var run = document.getElementById('wb2-run');
 	if (!run) return;
 	run.textContent = d.running ? _('运行中') : _('已停止');
-	run.style.color = d.running ? '#3fb950' : '#f85149';
+	run.style.color = d.running ? 'var(--success-color-high)' : 'var(--error-color-high)';
 	var ver = document.getElementById('wb2-ver');
 	if (ver) ver.textContent = (d.version ? _('版本 ') + d.version + ' · ' : '') + (d.uptime_sec ? _('已运行 ') + Math.floor(d.uptime_sec / 60) + _(' 分钟') : '');
 	var btn = document.getElementById('wb2-run-btn');
@@ -359,7 +364,7 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 		var h = E('input', { 'type': 'text', 'value': (sched[hoursKey] || defHours).join(','), 'style': 'width:100%;box-sizing:border-box', 'placeholder': '9,21' });
 		var kids = [
 			E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px' }, [
-				E('span', { 'style': 'font-weight:600;color:#c9d1d9' }, [ title ]), cb
+				E('span', { 'style': 'font-weight:600;color:var(--text-color-high)' }, [ title ]), cb
 			]),
 			E('div', { 'class': 'wb2-label' }, [ _('小时（逗号分隔）') ]), h
 		];
