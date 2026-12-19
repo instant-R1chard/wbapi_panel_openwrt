@@ -11,14 +11,22 @@ on:
         description: 'Upstream wb2api release tag (binary source)'
         required: false
         default: 'v2026.12.16.1225'
+      release_version:
+        description: 'Version for Release (e.g. 1.0.0-r1). Empty = dev 1.0.0-r0'
+        required: false
+        default: ''
+      publish_release:
+        description: 'Publish a GitHub Release with these packages'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   UPSTREAM_REPO: misakano7545/workbuddy2api-panel
   UPSTREAM_REF: ${{ github.event.inputs.upstream_ref || 'v2026.12.16.1225' }}
-  PKG_VERSION: 1.0.0-r1
 
 jobs:
   build:
@@ -50,6 +58,18 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.21'
+
+      # 构建前注入版本号：push/PR 固定开发版 1.0.0-r0；手动触发可填版本
+      - name: Inject version
+        env:
+          RELEASE_VERSION: ${{ github.event.inputs.release_version }}
+        run: |
+          set -euo pipefail
+          V="${RELEASE_VERSION:-1.0.0-r0}"
+          if [ -z "$V" ]; then V="1.0.0-r0"; fi
+          printf 'WB_VER=%s\nLUCI_VER=%s\n' "$V" "$V" > version.env
+          echo "injected version: $V"
+          cat version.env
 
       # 从上游 release 取静态二进制，校验 sha256 + ELF 架构 + 静态链接，
       # 放到 wb2api-openwrt/files/usr/bin/wb2api 供 SDK 的 Makefile install 段使用。
@@ -145,7 +165,6 @@ jobs:
           file wb2api-openwrt/files/usr/bin/wb2api-bridge || true
 
       # 用 alpine 的 apk mkpkg 直接打包（v3 格式，已验证与 OpenWrt SDK 产物等价）
-      # 绕开 SDK 容器，构建时间从 ~4-6 分钟降到 ~35 秒。
       - name: Build apk packages
         run: bash scripts/build-apk.sh ${{ matrix.openwrt_arch }}
 
@@ -155,3 +174,58 @@ jobs:
           name: wb2api-openwrt-25.12-${{ matrix.openwrt_arch }}
           path: dist-fast/*
           if-no-files-found: error
+
+  release:
+    needs: build
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Build release assets + manifest
+        env:
+          RELEASE_VERSION: ${{ github.event.inputs.release_version }}
+          UPSTREAM_REF: ${{ env.UPSTREAM_REF }}
+        run: |
+          set -euo pipefail
+          V="${RELEASE_VERSION:-1.0.0-r0}"
+          mkdir -p release
+          for d in artifacts/*/; do
+            arch=$(basename "$d" | sed 's/wb2api-openwrt-25\.12-//')
+            for f in "$d"*.apk "$d"install.sh "$d"sha256sums.txt; do
+              [ -f "$f" ] && cp "$f" "release/"
+            done
+          done
+          # 生成版本清单，供面板检查更新用
+          python3 - <<'PY'
+          import json, os, glob
+          v = os.environ.get("RELEASE_VERSION") or "1.0.0-r0"
+          upstream = os.environ.get("UPSTREAM_REF", "")
+          assets = sorted(os.path.basename(p) for p in glob.glob("release/*.apk"))
+          manifest = {
+            "version": v,
+            "upstream_version": upstream,
+            "wb_ver": v,
+            "luci_ver": v,
+            "assets": assets,
+          }
+          with open("release/versions.json", "w") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
+          ls -lh release/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ github.event.inputs.release_version }}
+        run: |
+          set -euo pipefail
+          V="${RELEASE_VERSION:-1.0.0-r0}"
+          TAG="v${V}"
+          gh release create "$TAG" release/* \
+            --title "wb2api OpenWrt $V" \
+            --notes "自动构建产物。网关二进制来源：${UPSTREAM_REF}。版本：$V"

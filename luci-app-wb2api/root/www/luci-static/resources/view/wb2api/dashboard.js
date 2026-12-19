@@ -22,6 +22,12 @@ var callBridgeSave = rpc.declare({
 });
 var callBridgeService = rpc.declare({ object: 'luci.wb2api', method: 'bridge_service', params: ['action'] });
 var callBootSet = rpc.declare({ object: 'luci.wb2api', method: 'boot_set', params: ['enabled'] });
+var callUpdateConfig = rpc.declare({ object: 'luci.wb2api', method: 'update_config' });
+var callUpdateConfigSave = rpc.declare({
+	object: 'luci.wb2api', method: 'update_config_save', params: ['proxy', 'repo']
+});
+var callUpdateCheck = rpc.declare({ object: 'luci.wb2api', method: 'update_check' });
+var callUpdateInstall = rpc.declare({ object: 'luci.wb2api', method: 'update_install', params: ['file'] });
 
 var fmt = function(v) {
 	return (v === null || v === undefined || v === '') ? '—' : Number(v).toLocaleString('zh-CN');
@@ -459,4 +465,77 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ bMsg ]));
 	if (err) host.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('网关配置读取失败：') + err ]));
 	if (bridgeErr) host.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('桥接配置读取失败：') + bridgeErr ]));
+
+	/* ---------- 更新渠道 ---------- */
+	host.appendChild(E('div', { 'class': 'wb2-sep' }, [ _('在线更新') ]));
+	host.appendChild(E('div', { 'class': 'wb2-hint', 'style': 'margin:0 0 10px 0' }, [
+		_('从 GitHub Release 检查并更新；luci 面板与网关二进制可分别更新。国内网络建议填 GitHub 代理前缀。')
+	]));
+	var uProxy = E('input', { 'type': 'text', 'value': '', 'style': 'width:320px', 'placeholder': 'https://ghproxy.net/' });
+	var uRepo = E('input', { 'type': 'text', 'value': 'instant-R1chard/wbapi_panel_openwrt', 'style': 'width:260px' });
+	var uMsg = E('span', { 'class': 'wb2-sub' });
+	var uVerBox = E('div', { 'class': 'wb2-sub', 'style': 'margin:8px 0' }, [ _('当前版本：读取中…') ]);
+	var uLatest = null;
+
+	// 读更新配置
+	callUpdateConfig().then(function(d) {
+		if (d && !d.error) {
+			uProxy.value = d.proxy || '';
+			if (d.repo) uRepo.value = d.repo;
+			uVerBox.textContent = _('当前版本：网关 ') + (d.wb_ver || '—') + _(' · LuCI ') + (d.luci_ver || '—');
+		}
+	});
+
+	var uSaveCfg = E('button', { 'class': 'btn' }, [ _('保存更新源') ]);
+	uSaveCfg.onclick = function() {
+		uMsg.textContent = _('保存中…');
+		callUpdateConfigSave(uProxy.value.trim(), uRepo.value.trim()).then(function(d) {
+			uMsg.textContent = (d && d.error) || (d && d.message || _('已保存'));
+		});
+	};
+
+	var uCheck = E('button', { 'class': 'btn cbi-button-apply' }, [ _('检查更新') ]);
+	uCheck.onclick = function() {
+		uMsg.textContent = _('检查中…');
+		callUpdateCheck().then(function(d) {
+			if (d && d.error) { uMsg.textContent = d.error; return; }
+			uLatest = d;
+			var wbChanged = d.wb_ver !== d.current_wb;
+			var luciChanged = d.luci_ver !== d.current_luci;
+			uVerBox.innerHTML = '';
+			uVerBox.appendChild(E('div', {}, [
+				_('网关：当前 ') + (d.current_wb || '—') + ' → ' + (d.wb_ver || '—') + (wbChanged ? '  ' + _('[可更新]') : '  ' + _('[最新]'))
+			]));
+			uVerBox.appendChild(E('div', {}, [
+				_('LuCI：当前 ') + (d.current_luci || '—') + ' → ' + (d.luci_ver || '—') + (luciChanged ? '  ' + _('[可更新]') : '  ' + _('[最新]'))
+			]));
+			if (d.upstream) uVerBox.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('上游二进制版本：') + d.upstream ]));
+			uMsg.textContent = _('检查完成');
+		});
+	};
+
+	function installBtn(kind) {
+		var btn = E('button', { 'class': 'btn' }, [ _('更新') + ' ' + (kind === 'wb' ? _('网关') : _('LuCI')) ]);
+		btn.onclick = function() {
+			if (!uLatest) { uMsg.textContent = _('请先检查更新'); return; }
+			var file = null;
+			for (var i = 0; i < (uLatest.assets || []).length; i++) {
+				var a = uLatest.assets[i];
+				if (kind === 'wb' && /^wb2api-.*\.apk$/.test(a) && a.indexOf('luci') < 0) { file = a; break; }
+				if (kind === 'luci' && /^luci-app-wb2api-.*\.apk$/.test(a)) { file = a; break; }
+			}
+			if (!file) { uMsg.textContent = _('未找到对应的 apk 资源'); return; }
+			uMsg.textContent = _('安装中：') + file;
+			callUpdateInstall(file).then(function(d) {
+				uMsg.textContent = (d && d.error) || ((d && d.message) + _(' — 请重启对应服务后生效'));
+			});
+		};
+		return btn;
+	}
+
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('GitHub 代理') ]), uProxy, E('span', { 'class': 'wb2-hint' }, [ _('留空=直连') ]) ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('仓库') ]), uRepo, uSaveCfg ]));
+	host.appendChild(uVerBox);
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ uCheck, installBtn('wb'), installBtn('luci') ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ uMsg ]));
 }

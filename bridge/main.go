@@ -27,6 +27,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -89,7 +91,6 @@ func loadConfig() (Config, error) {
 }
 
 func wxpusherContent(p Payload) string {
-	sev := strings.ToUpper(p.Severity)
 	color := "#24292f"
 	switch p.Severity {
 	case "critical":
@@ -105,26 +106,96 @@ func wxpusherContent(p Payload) string {
 		title = "WB2API 告警"
 	case "resolve":
 		title = "WB2API 恢复"
+	case "notify":
+		title = "WB2API 状态"
 	}
 	var b strings.Builder
-	b.WriteString("<h3 style=\"color:" + color + "\">" + title + "</h3>")
-	b.WriteString("<p><b>事件：</b>" + html.EscapeString(p.Event) + " / " + html.EscapeString(sev) + "</p>")
+	b.WriteString("<h3 style=\"color:" + color + "\">" + html.EscapeString(title) + "</h3>")
+	// 人话化 message：技术计数串（auth-audit: xxx=0 ...）转成可读摘要
+	if p.Message != "" {
+		b.WriteString("<p>" + html.EscapeString(humanizeNotifyMessage(p.Message)) + "</p>")
+	}
+	// 把规则 ID、区域等英文术语翻译成中文说明
 	if p.Rule != "" {
-		b.WriteString("<p><b>规则：</b>" + html.EscapeString(p.Rule) + "</p>")
+		b.WriteString("<p style=\"color:#57606a\">类型：" + html.EscapeString(humanizeRule(p.Rule)) + "</p>")
 	}
 	if p.Realm != "" {
-		b.WriteString("<p><b>区域：</b>" + html.EscapeString(p.Realm) + "</p>")
-	}
-	if p.Message != "" {
-		b.WriteString("<p><b>信息：</b>" + html.EscapeString(p.Message) + "</p>")
+		realm := p.Realm
+		if realm == "cn" {
+			realm = "国内版"
+		} else if realm == "global" {
+			realm = "国际版"
+		}
+		b.WriteString("<p style=\"color:#57606a\">区域：" + html.EscapeString(realm) + "</p>")
 	}
 	if p.Value != 0 || p.Threshold != 0 {
-		b.WriteString(fmt.Sprintf("<p><b>数值：</b>%.0f（阈值 %.0f）</p>", p.Value, p.Threshold))
+		b.WriteString(fmt.Sprintf("<p style=\"color:#57606a\">数值：%.0f（阈值 %.0f）</p>", p.Value, p.Threshold))
 	}
-	if p.FiredAt != "" {
-		b.WriteString("<p><b>时间：</b>" + html.EscapeString(p.FiredAt) + "</p>")
+	if p.Severity != "" {
+		sevZh := p.Severity
+		switch strings.ToLower(p.Severity) {
+		case "critical":
+			sevZh = "严重"
+		case "warning":
+			sevZh = "警告"
+		case "info":
+			sevZh = "提示"
+		}
+		b.WriteString("<p style=\"color:#57606a\">级别：" + html.EscapeString(sevZh) + "</p>")
 	}
 	return b.String()
+}
+
+// humanizeNotifyMessage 把技术型 message 转成中文人话。
+// 识别 auth-audit 那串 "key=value" 计数，输出简明结论。
+func humanizeNotifyMessage(msg string) string {
+	if !strings.Contains(strings.ToLower(msg), "auth-audit") {
+		return msg // 非审计消息（成长队列汇总、积分到期提醒）本身是人话，原样保留
+	}
+	// auth-audit: 待重登=0 封禁=0 续期失效=0（≤7天 0，≤3天 0）session待定=0 0分=0 低分=0 保底=100 保留=10
+	num := func(key string) int {
+		re := regexp.MustCompile(key + `=(-?\d+)`)
+		m := re.FindStringSubmatch(msg)
+		if len(m) > 1 {
+			n, _ := strconv.Atoi(m[1])
+			return n
+		}
+		return 0
+	}
+	reauth, banned, expiring := num("待重登"), num("封禁"), num("续期失效")
+	parts := []string{}
+	if reauth > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个账号需重新登录", reauth))
+	}
+	if banned > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个账号被封禁", banned))
+	}
+	if expiring > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个凭证即将到期", expiring))
+	}
+	if len(parts) == 0 {
+		return "账号池状态正常：无需重登、无封禁、无凭证临期"
+	}
+	return "账号池需关注：" + strings.Join(parts, "、")
+}
+
+// humanizeRule 把规则 ID 翻译成中文说明。
+func humanizeRule(rule string) string {
+	switch rule {
+	case "realm_healthy_low":
+		return "可用账号不足"
+	case "breaker_high":
+		return "熔断账号过多"
+	case "waf_ip_block":
+		return "IP 风控拦截"
+	case "notify":
+		return "状态通知"
+	case "growth":
+		return "成长任务"
+	case "credit-expiry":
+		return "积分到期"
+	}
+	return rule
 }
 
 func sendWxpusher(c Config, p Payload) error {
@@ -134,11 +205,21 @@ func sendWxpusher(c Config, p Payload) error {
 	if len(c.UIDs) == 0 && len(c.TopicIDs) == 0 {
 		return fmt.Errorf("wxpusher uids / topic_ids 均未配置")
 	}
+	// 列表里显示人话摘要，不再是一串英文事件名
+	summary := "WB2API 状态"
+	switch p.Event {
+	case "alert":
+		summary = "WB2API 告警：" + humanizeRule(p.Rule)
+	case "resolve":
+		summary = "WB2API 恢复：" + humanizeRule(p.Rule)
+	case "notify":
+		summary = "WB2API 状态更新"
+	}
 	body := map[string]interface{}{
 		"appToken":    c.AppToken,
 		"content":     wxpusherContent(p),
 		"contentType": c.ContentType,
-		"summary":     "WB2API " + p.Event,
+		"summary":     summary,
 	}
 	if len(c.UIDs) > 0 {
 		body["uids"] = c.UIDs

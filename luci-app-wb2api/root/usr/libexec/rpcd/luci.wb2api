@@ -432,6 +432,121 @@ function cmdBridgeService(args) {
 }
 
 /* 开机自启：OpenWrt 标准 procd enable/disable（rc.d 软链） */
+/* ---------------- 更新渠道 ---------------- */
+/* 从 UCI 读更新配置：代理前缀 + 仓库。默认值写死在代码里。 */
+function updateSettings() {
+	let uci = cursor();
+	uci.load("wb2api");
+	let proxy = trimStr(uci.get("wb2api", "main", "update_proxy"));
+	let repo = trimStr(uci.get("wb2api", "main", "update_repo"));
+	if (repo == "") repo = "instant-R1chard/wbapi_panel_openwrt";
+	return { proxy: proxy, repo: repo };
+}
+
+/* 拼 GitHub URL：有代理前缀时前置它。 */
+function ghURL(apiPath, proxy) {
+	let raw = "https://api.github.com/repos/" + updateSettings().repo + apiPath;
+	if (proxy != "" && proxy != null) return proxy + raw;
+	return raw;
+}
+
+/* 读本机已安装版本：apk info -v <pkg>。 */
+function installedVersion(pkg) {
+	let v = trimStr(execOutput(sprintf("apk info -v %s 2>/dev/null | head -1", shQuote(pkg))));
+	return v;
+}
+
+function cmdUpdateConfig() {
+	let s = updateSettings();
+	return { ok: true, proxy: s.proxy, repo: s.repo,
+		wb_ver: installedVersion("wb2api"), luci_ver: installedVersion("luci-app-wb2api") };
+}
+
+function cmdUpdateConfigSave(args) {
+	let proxy = trimStr(args.proxy);
+	let repo = trimStr(args.repo);
+	if (repo == "") repo = "instant-R1chard/wbapi_panel_openwrt";
+	if (!match(repo, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)) return { error: "仓库格式应为 owner/repo" };
+	if (proxy != "" && !match(proxy, /^https?:\/\//)) return { error: "代理前缀应以 http:// 或 https:// 开头" };
+	let uci = cursor();
+	uci.load("wb2api");
+	uci.set("wb2api", "main", "update_proxy", proxy);
+	uci.set("wb2api", "main", "update_repo", repo);
+	uci.commit("wb2api");
+	return { ok: true, message: "更新配置已保存" };
+}
+
+/* 检查更新：读最新 Release 的 versions.json，与本机版本对比。 */
+function cmdUpdateCheck() {
+	let s = updateSettings();
+	let url = ghURL("/releases/latest", s.proxy);
+	let raw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 20 %s 2>/dev/null", shQuote(url)));
+	if (raw == null || trimStr(raw) == "") return { error: "无法访问 GitHub，请检查网络或代理前缀" };
+	let rel = null;
+	try { rel = json(raw); } catch (e) { return { error: "GitHub 响应不是合法 JSON" }; }
+	if (!rel || rel.error || !rel.tag_name) return { error: "未找到 Release" };
+
+	// versions.json 作为 Release asset，需要取其下载 URL（带代理）
+	let manifest = null;
+	let assets = rel.assets ?? [];
+	for (let i = 0; i < length(assets); i++) {
+		if (assets[i] && assets[i].name == "versions.json") {
+			let murl = assets[i].browser_download_url ?? "";
+			if (s.proxy != "" && s.proxy != null) murl = s.proxy + murl;
+			let mraw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 20 %s 2>/dev/null", shQuote(murl)));
+			try { manifest = json(mraw); } catch (e) {}
+			break;
+		}
+	}
+	if (!manifest) {
+		// 没有 manifest 时退回用 tag 当版本号
+		manifest = { version: `${rel.tag_name}`, wb_ver: `${rel.tag_name}`, luci_ver: `${rel.tag_name}`, assets: [] };
+	}
+	return {
+		ok: true,
+		latest: rel.tag_name,
+		version: manifest.version ?? rel.tag_name,
+		wb_ver: manifest.wb_ver ?? manifest.version ?? rel.tag_name,
+		luci_ver: manifest.luci_ver ?? manifest.version ?? rel.tag_name,
+		upstream: manifest.upstream_version ?? "",
+		assets: manifest.assets ?? [],
+		current_wb: installedVersion("wb2api"),
+		current_luci: installedVersion("luci-app-wb2api"),
+		release_url: rel.html_url ?? ""
+	};
+}
+
+/* 安装更新：下载指定 apk 到 /tmp 后用 apk add --allow-untrusted 安装。
+ * 返回 ok + 需要重启的提示（面板据此提示用户，不自动重启网关）。 */
+function cmdUpdateInstall(args) {
+	let file = trimStr(args.file);
+	if (!match(file, /^[A-Za-z0-9_.-]+\.apk$/)) return { error: "非法的 apk 文件名" };
+	let s = updateSettings();
+	// 用 releases/latest 找到该 asset 的下载 URL
+	let raw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 20 %s 2>/dev/null", shQuote(ghURL("/releases/latest", s.proxy))));
+	let rel = null;
+	try { rel = json(raw); } catch (e) { return { error: "无法读取 Release 信息" }; }
+	let url = "";
+	let as = rel.assets ?? [];
+	for (let ai = 0; ai < length(as); ai++) {
+		if (as[ai] && as[ai].name == file) { url = as[ai].browser_download_url ?? ""; break; }
+	}
+	if (url == "") return { error: "Release 里未找到 " + file };
+	if (s.proxy != "" && s.proxy != null) url = s.proxy + url;
+
+	let tmp = trimStr(execOutput("mktemp /tmp/wb2api-update.XXXXXX.apk 2>/dev/null"));
+	if (tmp == "" || trimStr(execOutput(sprintf("curl -fsSL --connect-timeout 3 --max-time 60 -o %s %s 2>/dev/null && echo 1 || echo 0", shQuote(tmp), shQuote(url)))) != "1") {
+		if (tmp != "") unlink(tmp);
+		return { error: "下载失败，请检查网络或代理前缀" };
+	}
+	let out = execOutput(sprintf("apk add --allow-untrusted %s 2>&1", shQuote(tmp)));
+	unlink(tmp);
+	if (out == null || trimStr(out) == "") return { error: "安装失败（无输出）" };
+	// 校验安装结果：查找 "ERROR:" 或 "error:" 字样（ucode 用 match + 正则）
+	if (match(out, /error/i)) return { error: "安装失败: " + trimStr(out) };
+	return { ok: true, message: "已安装 " + file, output: trimStr(out), need_restart: true };
+}
+
 function cmdBootSet(args) {
 	let en = args.enabled === "1" || args.enabled === true ? "1" : "0";
 	execOutput(sprintf("/etc/init.d/wb2api %s >/dev/null 2>&1", en == "1" ? "enable" : "disable"));
@@ -458,7 +573,11 @@ const METHODS = {
 	bridge_config: cmdBridgeConfig,
 	bridge_save: cmdBridgeSave,
 	bridge_service: cmdBridgeService,
-	boot_set: cmdBootSet
+	boot_set: cmdBootSet,
+	update_config: cmdUpdateConfig,
+	update_config_save: cmdUpdateConfigSave,
+	update_check: cmdUpdateCheck,
+	update_install: cmdUpdateInstall
 };
 
 const SIGNATURES = {
@@ -483,7 +602,11 @@ const SIGNATURES = {
 	bridge_config: {},
 	bridge_save: { type: "String", app_token: "String", uids: "String", topic_ids: "String", target_url: "String", listen: "String", content_type: "String", notify_types: "String" },
 	bridge_service: { action: "String" },
-	boot_set: { enabled: "String" }
+	boot_set: { enabled: "String" },
+	update_config: {},
+	update_config_save: { proxy: "String", repo: "String" },
+	update_check: {},
+	update_install: { file: "String" }
 };
 
 let argv = ARGV;

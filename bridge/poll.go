@@ -230,17 +230,20 @@ func fetchNewLogsAPI(base, key string, since uint64) ([]logEntry, error) {
 	return r.Entries, nil
 }
 
-// pushTaskSummary 把聚合的任务结果推出去（复用桥接器的 wxpusher/raw 通道）。
-func pushTaskSummary(c Config, lines []string) error {
-	if len(lines) == 0 {
+// pushTaskNotification 把人话化的任务结果推出去（复用 wxpusher/raw 通道）。
+// kind 决定 summary（列表里可区分任务类型），summaryText 是一句话摘要。
+func pushTaskNotification(c Config, kind, summaryText string, humanLines []string) error {
+	if len(humanLines) == 0 {
 		return nil
 	}
+	title := "WB2API " + taskTitle(kind)
 	if strings.EqualFold(c.Type, "raw") {
 		if c.TargetURL == "" {
 			return fmt.Errorf("raw 模式 target_url 未配置")
 		}
 		body, _ := json.Marshal(map[string]any{
-			"event": "task_summary", "source": "jsonl", "lines": lines,
+			"event": "task_summary", "source": "jsonl", "kind": kind,
+			"summary": summaryText, "lines": humanLines,
 		})
 		req, _ := http.NewRequest(http.MethodPost, c.TargetURL, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -254,13 +257,14 @@ func pushTaskSummary(c Config, lines []string) error {
 		return nil
 	}
 	var sb strings.Builder
-	sb.WriteString("<h3 style=\"color:#0969da\">WB2API 任务通知</h3>")
-	for _, l := range lines {
+	sb.WriteString("<h3 style=\"color:#0969da\">" + htmlEscape(title) + "</h3>")
+	sb.WriteString("<p style=\"color:#57606a;margin:4px 0 10px\">" + htmlEscape(summaryText) + "</p>")
+	for _, l := range humanLines {
 		sb.WriteString("<p style=\"margin:2px 0\">" + htmlEscape(l) + "</p>")
 	}
 	body := map[string]any{
 		"appToken": c.AppToken, "content": sb.String(),
-		"contentType": c.ContentType, "summary": "WB2API 任务通知",
+		"contentType": c.ContentType, "summary": title,
 	}
 	if len(c.UIDs) > 0 {
 		body["uids"] = c.UIDs
@@ -289,7 +293,7 @@ func pushTaskSummary(c Config, lines []string) error {
 	return nil
 }
 
-// emitGrouped 按类型分组并推送。
+// emitGrouped 按类型分组、人话化后推送。
 func emitGrouped(c Config, lines []string) {
 	grouped := map[string][]string{}
 	for _, txt := range lines {
@@ -303,11 +307,16 @@ func emitGrouped(c Config, lines []string) {
 		if len(group) > maxLinesPerPush {
 			group = group[len(group)-maxLinesPerPush:]
 		}
-		out := append([]string{"【" + taskTypeNames[kind] + "】"}, group...)
-		if err := pushTaskSummary(c, out); err != nil {
-			log.Printf("[logpoll] 推送 %s 汇总失败: %v", kind, err)
+		// 每一行英文技术日志翻译成人话
+		human := make([]string, 0, len(group))
+		for _, l := range group {
+			human = append(human, humanizeLine(l))
+		}
+		summary := summarizeGroup(kind, group)
+		if err := pushTaskNotification(c, kind, summary, human); err != nil {
+			log.Printf("[logpoll] 推送 %s 通知失败: %v", kind, err)
 		} else {
-			log.Printf("[logpoll] 已推送 %s 汇总（%d 条）", kind, len(group))
+			log.Printf("[logpoll] 已推送 %s 通知（%d 条）：%s", kind, len(group), summary)
 		}
 	}
 }

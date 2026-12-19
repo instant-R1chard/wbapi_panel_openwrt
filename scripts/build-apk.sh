@@ -18,8 +18,14 @@ esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-WB_VER="1.0.0-r1"
-LUCI_VER="1.0.0-r2"
+# 版本号由 CI 构建前注入 version.env；本地直接构建时用文件里的默认值。
+# 格式：WB_VER / LUCI_VER（OpenWrt apk 需 x.y.z-rN）
+if [ -f version.env ]; then
+  . ./version.env
+fi
+WB_VER="${WB_VER:-1.0.0-r0}"
+LUCI_VER="${LUCI_VER:-1.0.0-r0}"
+export WB_VER LUCI_VER
 OUT="$ROOT/dist-fast"
 WORK="$ROOT/.fastbuild"
 rm -rf "$OUT" "$WORK"
@@ -105,8 +111,8 @@ A="$1"
 # ---- wb2api ----
 fakeroot apk mkpkg \
   --info "name:wb2api" \
-  --info "version:1.0.0-r1" \
-  --info "description:WorkBuddy2API gateway with embedded web panel" \
+  --info "version:$WB_VER" \
+  --info "description:WorkBuddy2API 网关（含 Web 面板与 Webhook 桥接器）" \
   --info "arch:$A" \
   --info "license:" \
   --info "origin:wb2api-openwrt" \
@@ -118,12 +124,12 @@ fakeroot apk mkpkg \
   --script "post-upgrade:.fastbuild/scripts-wb2api/post-upgrade" \
   --script "pre-deinstall:.fastbuild/scripts-wb2api/pre-deinstall" \
   --files ".fastbuild/wb2api-root" \
-  --output "dist-fast/wb2api-1.0.0-r1.apk"
+  --output "dist-fast/wb2api-$WB_VER.apk"
 # ---- luci-app-wb2api ----
 fakeroot apk mkpkg \
   --info "name:luci-app-wb2api" \
-  --info "version:1.0.0-r2" \
-  --info "description:WorkBuddy2API Gateway Control Panel" \
+  --info "version:$LUCI_VER" \
+  --info "description:WorkBuddy2API 网关 LuCI 管理面板（服务状态/积分/日志/更新）" \
   --info "arch:noarch" \
   --info "license:" \
   --info "origin:luci-app-wb2api" \
@@ -135,14 +141,14 @@ fakeroot apk mkpkg \
   --script "post-upgrade:.fastbuild/scripts-luci-app-wb2api/post-upgrade" \
   --script "pre-deinstall:.fastbuild/scripts-luci-app-wb2api/pre-deinstall" \
   --files ".fastbuild/luci-root" \
-  --output "dist-fast/luci-app-wb2api-1.0.0-r2.apk"
+  --output "dist-fast/luci-app-wb2api-$LUCI_VER.apk"
 
 echo "### built apks ###"
 ls -lh dist-fast/*.apk
 
 # 自检：确认 rpcd 插件在 apk 内是 0755（rpcd 只加载可执行脚本）
 echo "### rpcd plugin mode in apk ###"
-apk adbdump --format json dist-fast/luci-app-wb2api-1.0.0-r2.apk > /tmp/luci.json
+apk adbdump --format json "dist-fast/luci-app-wb2api-$LUCI_VER.apk" > /tmp/luci.json
 python3 - <<'PY_EOF'
 import json
 d=json.load(open("/tmp/luci.json"))
