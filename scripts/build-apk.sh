@@ -104,7 +104,7 @@ gen_scripts "$LU" luci-app-wb2api
 
 # ---------- 5. 在 alpine 容器里用 apk mkpkg 打包 ----------
 # 挂载工作目录到 /work，用 alpine 自带的 apk-tools v3。
-docker run --rm -i -v "$ROOT:/work" -w /work alpine:edge sh -s -- "$APK_ARCH" <<'DOCKER_EOF'
+docker run --rm -i -e WB_VER="$WB_VER" -e LUCI_VER="$LUCI_VER" -v "$ROOT:/work" -w /work alpine:edge sh -s -- "$APK_ARCH" <<'DOCKER_EOF'
 set -e
 apk add --no-cache fakeroot python3 >/dev/null
 A="$1"
