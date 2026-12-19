@@ -114,7 +114,14 @@ var STYLE = [
 	'.wb2-field{margin:6px 0}.wb2-field label{display:inline-block;width:140px;color:var(--text-color-high,currentColor);vertical-align:middle}' +
 	'.wb2-field input[type=text],.wb2-field input[type=password],.wb2-field input[type=number],.wb2-field select{background:var(--background-color-medium,transparent);color:var(--text-color-high,currentColor);border:1px solid var(--border-color,currentColor);border-radius:4px;padding:4px 8px}' +
 	'.wb2-hint{font-size:12px;color:var(--text-color-medium,currentColor);margin-left:148px}' +
-	'.wb2-sep{border-top:1px solid var(--border-color,currentColor);margin:14px 0 10px;padding-top:8px;color:var(--text-color-medium,currentColor);font-size:12px}'
+	'.wb2-sep{border-top:1px solid var(--border-color,currentColor);margin:14px 0 10px;padding-top:8px;color:var(--text-color-medium,currentColor);font-size:12px}' +
+	/* webhook 区：统一网格，label 固定宽，输入框统一宽，hint 在下方 */
+	'.wb2-form{display:grid;grid-template-columns:110px minmax(0,1fr);gap:8px 12px;align-items:center;margin:8px 0}' +
+	'.wb2-form label{color:var(--text-color-high,currentColor);font-size:13px}' +
+	'.wb2-form input,.wb2-form select{width:100%;box-sizing:border-box}' +
+	'.wb2-form .wb2-hint{margin:3px 0 0;display:block;font-size:11px}' +
+	'.wb2-form-wide{grid-column:1 / -1}' +
+	'.wb2-form-btns{display:flex;gap:8px;align-items:center;flex-wrap:wrap}'
 ].join('');
 
 return view.extend({
@@ -411,16 +418,16 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 	host.appendChild(E('div', { 'class': 'wb2-hint', 'style': 'margin:0 0 10px 0' }, [
 		_('网关只发通用 JSON；桥接器转成 wxpusher 等平台格式。保存后网关 webhook 自动指向本机桥接器。')
 	]));
-	var bType = E('select', { 'style': 'width:140px' }, [
+	var bType = E('select', {}, [
 		E('option', { 'value': 'wxpusher' }, [ 'wxpusher' ]),
 		E('option', { 'value': 'raw' }, [ _('原样透传') ])
 	]);
 	bType.value = bridge.type || 'wxpusher';
-	var bListen = E('input', { 'type': 'text', 'value': bridge.listen || '127.0.0.1:7891', 'style': 'width:150px' });
-	var bApp = E('input', { 'type': 'password', 'value': bridge.app_token || '', 'style': 'width:260px', 'placeholder': 'AT_xxx' });
-	var bUids = E('input', { 'type': 'text', 'value': bridge.uids || '', 'style': 'width:260px', 'placeholder': 'UID_1,UID_2' });
-	var bTopics = E('input', { 'type': 'text', 'value': bridge.topic_ids || '', 'style': 'width:150px', 'placeholder': '123,456' });
-	var bTarget = E('input', { 'type': 'text', 'value': bridge.target_url || '', 'style': 'width:300px', 'placeholder': 'https://...' });
+	var bListen = E('input', { 'type': 'text', 'value': bridge.listen || '127.0.0.1:7891', 'placeholder': '127.0.0.1:7891' });
+	var bApp = E('input', { 'type': 'password', 'value': bridge.app_token || '', 'placeholder': 'AT_xxx' });
+	var bUids = E('input', { 'type': 'text', 'value': bridge.uids || '', 'placeholder': 'UID_1,UID_2' });
+	var bTopics = E('input', { 'type': 'text', 'value': bridge.topic_ids || '', 'placeholder': '123,456（可选）' });
+	var bTarget = E('input', { 'type': 'text', 'value': bridge.target_url || '', 'placeholder': 'https://...（raw 模式用）' });
 	var bCt = E('select', {}, [
 		E('option', { 'value': '1' }, [ _('文字') ]), E('option', { 'value': '2' }, [ _('HTML') ]), E('option', { 'value': '3' }, [ 'Markdown' ])
 	]);
@@ -428,14 +435,12 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 	var ntCur = String(bridge.notify_types || '');
 	var ntDef = ntCur === '' ? ['checkin', 'travel', 'keepalive', 'activity'] : ntCur.split(',');
 	var ntBoxes = {};
-	var ntRow = E('div', { 'class': 'wb2-field' });
-	ntRow.appendChild(E('label', {}, [ _('推送类型') ]));
+	var ntChecks = E('div', { 'class': 'wb2-form-btns' });
 	[ ['checkin', _('签到')], ['travel', _('旅行')], ['keepalive', _('保活')], ['activity', _('上报')] ].forEach(function(x) {
 		var cb = E('input', { 'type': 'checkbox', 'checked': ntCur === '' || ntDef.indexOf(x[0]) >= 0 });
 		ntBoxes[x[0]] = cb;
-		ntRow.appendChild(E('span', { 'style': 'margin-right:14px' }, [ cb, ' ' + x[1] ]));
+		ntChecks.appendChild(E('span', { 'style': 'margin-right:6px' }, [ cb, ' ' + x[1] ]));
 	});
-	ntRow.appendChild(E('div', { 'class': 'wb2-sub', 'style': 'margin-left:148px' }, [ _('只推送勾选的任务通知；健康告警始终推送') ]));
 	var bMsg = E('span', { 'class': 'wb2-sub' });
 	var bState = E('span', { 'class': 'wb2-sub' }, [ bridge.running ? _('（运行中）') : _('（未运行）') ]);
 	var bSave = E('button', { 'class': 'btn cbi-button-apply' }, [ _('保存桥接配置') ]);
@@ -457,15 +462,26 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 			bMsg.textContent = (d && d.error) || _('操作完成');
 		});
 	};
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('类型') ]), bType ]));
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('桥接监听') ]), bListen, E('span', { 'class': 'wb2-hint' }, [ _('桥接器自己的端口，默认 7891；切勿填网关端口（网关另在服务参数设置）') ]) ]));
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('appToken') ]), bApp ]));
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('UID 列表') ]), bUids, E('span', { 'class': 'wb2-hint' }, [ _('逗号分隔') ]) ]));
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('主题 ID') ]), bTopics, E('span', { 'class': 'wb2-hint' }, [ _('逗号分隔，可选') ]) ]));
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('内容类型') ]), bCt ]));
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('透传 URL') ]), bTarget ]));
-	host.appendChild(ntRow);
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ bSave, bSvc, bState ]));
+	// 统一网格：label + 控件，hint 在控件下方
+	function row(labelText, control, hintText) {
+		var box = E('div', {}, [ control ]);
+		if (hintText) box.appendChild(E('div', { 'class': 'wb2-hint' }, [ hintText ]));
+		return [ E('label', {}, [ labelText ]), box ];
+	}
+	var bridgeForm = E('div', { 'class': 'wb2-form' });
+	row(_('类型'), bType).forEach(function(n) { bridgeForm.appendChild(n); });
+	row(_('桥接监听'), bListen, _('桥接器自己的端口，默认 7891；切勿填网关端口')).forEach(function(n) { bridgeForm.appendChild(n); });
+	row(_('appToken'), bApp, _('wxpusher 后台 appToken 菜单复制，AT_ 开头')).forEach(function(n) { bridgeForm.appendChild(n); });
+	row(_('UID 列表'), bUids, _('逗号分隔；与主题 ID 至少填一个')).forEach(function(n) { bridgeForm.appendChild(n); });
+	row(_('主题 ID'), bTopics, _('逗号分隔，可选')).forEach(function(n) { bridgeForm.appendChild(n); });
+	row(_('内容类型'), bCt).forEach(function(n) { bridgeForm.appendChild(n); });
+	row(_('透传 URL'), bTarget, _('仅 raw 模式需要')).forEach(function(n) { bridgeForm.appendChild(n); });
+	bridgeForm.appendChild(E('label', {}, [ _('推送类型') ]));
+	bridgeForm.appendChild(E('div', {}, [ ntChecks, E('div', { 'class': 'wb2-hint' }, [ _('只推送勾选的任务通知；健康告警始终推送') ]) ]));
+	host.appendChild(bridgeForm);
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [
+		E('div', { 'class': 'wb2-form-btns' }, [ bSave, bSvc, bState ])
+	]));
 	host.appendChild(E('div', { 'class': 'wb2-field' }, [ bMsg ]));
 	if (err) host.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('网关配置读取失败：') + err ]));
 	if (bridgeErr) host.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('桥接配置读取失败：') + bridgeErr ]));
