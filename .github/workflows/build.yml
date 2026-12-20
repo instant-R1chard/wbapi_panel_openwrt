@@ -8,15 +8,15 @@ on:
   workflow_dispatch:
     inputs:
       upstream_ref:
-        description: 'Upstream wb2api release tag (binary source)'
+        description: '上游网关二进制的 release tag（查看最新 tag：https://github.com/misakano7545/workbuddy2api-panel/releases）'
         required: false
         default: 'v2026.12.16.1225'
       release_version:
-        description: 'Version for Release (e.g. 1.0.0-r2). Empty = dev 1.0.0-r1'
+        description: '发布版本号，如 1.0.0-r2；留空则沿用上次手动触发的版本号（见运行日志）'
         required: false
         default: ''
       publish_release:
-        description: 'Publish a GitHub Release with these packages'
+        description: '是否发布 GitHub Release（勾选后才会真正发布）'
         type: boolean
         required: false
         default: false
@@ -59,17 +59,52 @@ jobs:
         with:
           go-version: '1.21'
 
-      # 构建前注入版本号：push/PR 固定开发版 1.0.0-r1；手动触发可填版本
+      # 构建前注入版本号：
+      #   push/PR      → 固定开发版 1.0.0-r1
+      #   手动触发填写 → 用填写的版本
+      #   手动触发留空 → 沿用上次手动触发的版本号（从仓库 .last-release-version 读取）
       - name: Inject version
         env:
           RELEASE_VERSION: ${{ github.event.inputs.release_version }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          V="${RELEASE_VERSION:-1.0.0-r1}"
-          if [ -z "$V" ]; then V="1.0.0-r1"; fi
+          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            V="1.0.0-r1"
+          elif [ -n "${RELEASE_VERSION:-}" ]; then
+            V="$RELEASE_VERSION"
+          else
+            # 留空：读取仓库里记录的上次手动触发版本号
+            V=$(gh api "repos/${{ github.repository }}/contents/.last-release-version?ref=main" \
+              --jq '.content' 2>/dev/null | base64 -d 2>/dev/null | tr -d '\n' || true)
+            if [ -z "${V:-}" ]; then V="1.0.0-r1"; fi
+            echo "沿用上次版本号: $V"
+          fi
           printf 'WB_VER=%s\nLUCI_VER=%s\n' "$V" "$V" > version.env
-          echo "injected version: $V"
+          printf '%s' "$V" > .build-version
+          echo "injected version: $V" >> "$GITHUB_STEP_SUMMARY"
+          echo "RESOLVED_VERSION=$V" >> "$GITHUB_ENV"
           cat version.env
+
+      # 手动触发时把本次版本号记回仓库，供下次留空时沿用（无论后续成功失败）；
+      # commit message 带 [skip ci] 避免触发新的构建循环。
+      - name: Remember manual version
+        if: ${{ github.event_name == 'workflow_dispatch' && matrix.openwrt_arch == 'x86_64' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESOLVED_VERSION: ${{ env.RESOLVED_VERSION }}
+        run: |
+          set -euo pipefail
+          V="${RESOLVED_VERSION:-1.0.0-r1}"
+          OLD=$(gh api "repos/${{ github.repository }}/contents/.last-release-version?ref=main" \
+            --jq '.content' 2>/dev/null | base64 -d 2>/dev/null | tr -d '\n' || true)
+          if [ "$OLD" = "$V" ]; then echo "版本号未变，跳过记录"; exit 0; fi
+          SHA=$(gh api "repos/${{ github.repository }}/contents/.last-release-version?ref=main" --jq '.sha' 2>/dev/null || true)
+          gh api --method PUT "repos/${{ github.repository }}/contents/.last-release-version" \
+            -f message="chore: remember version $V [skip ci]" \
+            -f content="$(printf '%s' "$V" | base64 -w0)" \
+            ${SHA:+-f sha="$SHA"} >/dev/null 2>&1 || echo "记录版本号失败（可忽略）"
 
       # 从上游 release 取静态二进制，校验 sha256 + ELF 架构 + 静态链接，
       # 放到 wb2api-openwrt/files/usr/bin/wb2api 供 SDK 的 Makefile install 段使用。
@@ -172,7 +207,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: wb2api-openwrt-25.12-${{ matrix.openwrt_arch }}
-          path: dist-fast/*
+          path: |
+            dist-fast/*
+            .build-version
           if-no-files-found: error
 
   release:
@@ -180,6 +217,15 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
     runs-on: ubuntu-latest
     steps:
+      # gh release create 需要 git 仓库上下文，先 checkout
+      - name: Checkout source via HTTPS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git clone --depth 1 https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git .
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
@@ -187,14 +233,15 @@ jobs:
 
       - name: Build release assets + manifest
         env:
-          RELEASE_VERSION: ${{ github.event.inputs.release_version }}
           UPSTREAM_REF: ${{ env.UPSTREAM_REF }}
         run: |
           set -euo pipefail
-          V="${RELEASE_VERSION:-1.0.0-r1}"
+          V=$(find artifacts -name '.build-version' -type f | head -1 | xargs cat 2>/dev/null | tr -d '\n' || true)
+          [ -n "$V" ] || V="1.0.0-r1"
+          echo "release version: $V"
+          echo "BUILD_VERSION=$V" >> "$GITHUB_ENV"
           mkdir -p release
           for d in artifacts/*/; do
-            arch=$(basename "$d" | sed 's/wb2api-openwrt-25\.12-//')
             for f in "$d"*.apk "$d"install.sh "$d"sha256sums.txt; do
               [ -f "$f" ] && cp "$f" "release/"
             done
@@ -202,15 +249,15 @@ jobs:
           # 生成版本清单，供面板检查更新用
           python3 - <<'PY'
           import json, os, glob
-          v = os.environ.get("RELEASE_VERSION") or "1.0.0-r1"
+          v = os.environ.get("BUILD_VERSION") or "1.0.0-r1"
           upstream = os.environ.get("UPSTREAM_REF", "")
-          assets = sorted(os.path.basename(p) for p in glob.glob("release/*.apk"))
+          apks = sorted(os.path.basename(p) for p in glob.glob("release/*.apk"))
           manifest = {
             "version": v,
             "upstream_version": upstream,
             "wb_ver": v,
             "luci_ver": v,
-            "assets": assets,
+            "assets": apks,
           }
           with open("release/versions.json", "w") as f:
               json.dump(manifest, f, ensure_ascii=False, indent=2)
@@ -221,11 +268,49 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ github.event.inputs.release_version }}
+          UPSTREAM_REF: ${{ env.UPSTREAM_REF }}
         run: |
           set -euo pipefail
-          V="${RELEASE_VERSION:-1.0.0-r1}"
+          V="${BUILD_VERSION:-1.0.0-r1}"
           TAG="v${V}"
+          # 若 tag 已存在（同版本重发），先删旧 release 再重建
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "tag $TAG 已存在，删除旧 release 后重发"
+            gh release delete "$TAG" --yes --cleanup-tag
+          fi
+          NOTES=$(cat <<EOF
+          ## wb2api OpenWrt 插件 $V
+
+          适用于 OpenWrt 25.12+（apk / apk-tools v3），提供 WorkBuddy2API 网关、LuCI 管理面板与 Webhook 桥接器。
+
+          ### 包含内容
+          - **网关二进制**：上游预编译静态二进制，来源 \`$UPSTREAM_REF\`（sha256 + ELF 架构 + 静态链接三重校验）
+          - **LuCI 面板**：服务状态 / 积分概览 / 设置（在线更新、Webhook 人话化推送、明暗适配）
+          - **Webhook 桥接器**：网关日志精准转发到 wxpusher，网关侧 5s 超时不再触发
+          - **CA 证书**：离线回退用（ca-certificates / ca-bundle）
+
+          ### 支持架构
+          - x86_64
+          - aarch64_cortex-a53（arm64）
+
+          ### 安装
+          下载对应架构的 artifact 包，解压后在路由器执行：
+          \`\`\`sh
+          cd <解压目录> && sh install.sh
+          \`\`\`
+          安装后访问面板 \`http://<路由器地址>:7863/panel/\`。
+
+          ### 文件
+          \`\`\`
+          $(cd release && ls -1)
+          \`\`\`
+
+          ---
+          上游项目：https://github.com/misakano7545/workbuddy2api-panel
+          本仓库：https://github.com/instant-R1chard/wbapi_panel_openwrt
+          EOF
+          )
           gh release create "$TAG" release/* \
             --title "wb2api OpenWrt $V" \
-            --notes "自动构建产物。网关二进制来源：${UPSTREAM_REF}。版本：$V"
+            --notes "$NOTES"
+          echo "release created: $TAG" >> "$GITHUB_STEP_SUMMARY"
