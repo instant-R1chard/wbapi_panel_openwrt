@@ -453,6 +453,12 @@ function updateSettings() {
 	return { proxy: proxy, repo: repo };
 }
 
+/* 更新过程日志：写到 system log（logger -t luci.wb2api），
+ * 面板「运行日志」通过 logread 过滤 luci.wb2api 即可看到检查/下载全过程。 */
+function updLog(msg) {
+	execOutput(sprintf("logger -t luci.wb2api %s 2>/dev/null", shQuote("" + msg)));
+}
+
 /* 最新 Release tag —— 走 github.com/releases/latest 的 302 Location（可走代理）。
  * 不用 api.github.com：国内常超时（XHR timeout），且 ghproxy 不支持 API（403 Invalid input）。
  * 关键：curl 不能 -L 跟随重定向（ghproxy 把 Location 改成相对路径会死循环），
@@ -461,8 +467,11 @@ function latestTag(proxy) {
 	let s = updateSettings();
 	let url = "https://github.com/" + s.repo + "/releases/latest";
 	if (proxy != "" && proxy != null) url = proxy + url;
-	let hdr = execOutput(sprintf("curl -sS -D - -o /dev/null --connect-timeout 3 --max-time 15 %s 2>/dev/null | grep -i '^location:'", shQuote(url)));
+	updLog("检查更新: 读取 latest, URL=" + url);
+	let hdr = execOutput(sprintf("curl -sS -D - -o /dev/null --connect-timeout 3 --max-time 8 %s 2>/dev/null | grep -i '^location:'", shQuote(url)));
 	let m = match(hdr, /releases\/tag\/([A-Za-z0-9_.-]+)/);
+	if (m) updLog("检查更新: 获取到 tag=" + m[1]);
+	else updLog("检查更新: 未获取到 tag（Location 头为空或网络超时）");
 	return m ? m[1] : "";
 }
 
@@ -536,8 +545,11 @@ function latestRelease(proxy) {
 	if (tag == "") return { error: "无法读取最新 Release，请检查网络或代理前缀" };
 	let manifest = null;
 	let murl = assetURL(tag, "versions.json", proxy);
-	let mraw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 20 %s 2>/dev/null", shQuote(murl)));
+	updLog("检查更新: 读取 versions.json, URL=" + murl);
+	let mraw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 8 %s 2>/dev/null", shQuote(murl)));
 	try { manifest = json(mraw); } catch (e) {}
+	if (manifest) updLog("检查更新: versions.json 解析成功, version=" + (manifest.version ?? "?"));
+	else updLog("检查更新: versions.json 读取失败（将用 tag 作版本号）");
 	return { tag: tag, manifest: manifest };
 }
 
@@ -558,6 +570,7 @@ function cmdUpdateCheck() {
 	let current = installedVersion("wb2api");
 	let curLuci = installedVersion("luci-app-wb2api");
 	if (current == "") current = curLuci;
+	updLog("检查更新: 完成, 本机=" + current + ", 最新=" + latest + ", 有更新=" + (latest != current));
 	return {
 		ok: true,
 		version: latest,
@@ -582,11 +595,13 @@ function cmdUpdateDownload(args) {
 	let arch = deviceArch();
 	let zip = releaseZipName(arch);
 	let url = assetURL(tag, zip, s.proxy);
+	updLog("下载更新: tag=" + tag + ", 架构=" + arch + ", URL=" + url);
 
 	let dir = trimStr(execOutput("mktemp -d /tmp/wb2api-update.XXXXXX 2>/dev/null"));
 	if (dir == "") return { error: "无法创建临时更新目录" };
 	let zpath = dir + "/pkg.zip";
-	let ok = trimStr(execOutput(sprintf("curl -fsSL --connect-timeout 3 --max-time 120 -o %s %s 2>/dev/null && echo 1 || echo 0", shQuote(zpath), shQuote(url))));
+	let ok = trimStr(execOutput(sprintf("curl -fsSL --connect-timeout 3 --max-time 90 -o %s %s 2>/dev/null && echo 1 || echo 0", shQuote(zpath), shQuote(url))));
+	updLog("下载更新: 下载结果=" + ok + ", 大小=" + trimStr(execOutput(sprintf("wc -c < %s 2>/dev/null", shQuote(zpath)))) + " 字节");
 	if (ok != "1") { execOutput(sprintf("rm -rf %s", shQuote(dir))); return { error: "下载失败，请检查网络或代理前缀" }; }
 	// 解压：优先 unzip，退回 busybox unzip
 	let ex = trimStr(execOutput(sprintf("(unzip -oq %s -d %s 2>/dev/null || busybox unzip -oq %s -d %s 2>/dev/null) && echo 1 || echo 0", shQuote(zpath), shQuote(dir), shQuote(zpath), shQuote(dir))));
@@ -603,6 +618,7 @@ function cmdUpdateInstall(args) {
 	let dir = trimStr(args.dir);
 	if (!match(dir, /^\/tmp\/wb2api-update\.[A-Za-z0-9]+$/)) return { error: "非法的更新目录" };
 	let out = execOutput(sprintf("cd %s && sh ./install.sh 2>&1", shQuote(dir)));
+	updLog("安装更新: install.sh 输出=" + trimStr(out));
 	if (out == null || trimStr(out) == "") return { error: "安装失败（无输出）" };
 	// 只认明确错误标记（"错误：" / "ERROR:"），避免把 "警告…可能失败" 误判为失败
 	if (match(out, /错误：|ERROR:/i)) return { error: "安装失败: " + trimStr(out), output: trimStr(out) };
