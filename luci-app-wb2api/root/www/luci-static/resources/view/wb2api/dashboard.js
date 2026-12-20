@@ -121,7 +121,19 @@ var STYLE = [
 	'.wb2-form input,.wb2-form select{width:100%;box-sizing:border-box}' +
 	'.wb2-form .wb2-hint{margin:3px 0 0;display:block;font-size:11px}' +
 	'.wb2-form-wide{grid-column:1 / -1}' +
-	'.wb2-form-btns{display:flex;gap:8px;align-items:center;flex-wrap:wrap}'
+	'.wb2-form-btns{display:flex;gap:8px;align-items:center;flex-wrap:wrap}' +
+	/* 操作行右对齐，与 OpenWrt 的「保存并应用」一致 */
+	'.wb2-actions-right{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin:8px 0}' +
+	/* 更新区卡片化 */
+	'.wb2-update{background:var(--background-color-low,transparent);border:1px solid var(--border-color,currentColor);border-radius:8px;padding:12px 14px;margin:8px 0}' +
+	'.wb2-update-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0}' +
+	'.wb2-update-row label{min-width:88px;color:var(--text-color-high,currentColor);font-size:13px}' +
+	'.wb2-update-row input{flex:1;min-width:200px}' +
+	'.wb2-version{margin:10px 0;padding:8px 10px;border-left:3px solid var(--primary-color-medium,#4da3ff);background:var(--background-color-medium,transparent);font-size:13px;line-height:1.7}' +
+	'.wb2-version .up{color:var(--success-color-high,inherit)}' +
+	/* 鸣谢居中 */
+	'.wb2-credit{text-align:center;line-height:1.9;margin:8px 0}' +
+	'.wb2-credit a{margin-left:4px}'
 ].join('');
 
 return view.extend({
@@ -411,7 +423,8 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 			alert.enabled ? '1' : '0', alert.webhook_url || ''
 		).then(function(d) { msg.textContent = (d && d.error) || (d && d.message || _('已保存')); });
 	};
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ saveBtn, msg ]));
+	host.appendChild(E('div', { 'class': 'wb2-field' }, [ msg ]));
+	host.appendChild(E('div', { 'class': 'wb2-actions-right' }, [ saveBtn ]));
 
 	/* Webhook 桥接 */
 	host.appendChild(E('div', { 'class': 'wb2-sep' }, [ _('提醒推送 Webhook 桥接') ]));
@@ -479,21 +492,20 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 	bridgeForm.appendChild(E('label', {}, [ _('推送类型') ]));
 	bridgeForm.appendChild(E('div', {}, [ ntChecks, E('div', { 'class': 'wb2-hint' }, [ _('只推送勾选的任务通知；健康告警始终推送') ]) ]));
 	host.appendChild(bridgeForm);
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [
-		E('div', { 'class': 'wb2-form-btns' }, [ bSave, bSvc, bState ])
-	]));
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ bMsg ]));
+	host.appendChild(bMsg);
+	host.appendChild(E('div', { 'class': 'wb2-actions-right' }, [ bSave, bSvc, bState ]));
 	if (err) host.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('网关配置读取失败：') + err ]));
 	if (bridgeErr) host.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('桥接配置读取失败：') + bridgeErr ]));
 
 	/* ---------- 更新渠道 ---------- */
 	host.appendChild(E('div', { 'class': 'wb2-sep' }, [ _('在线更新') ]));
-	host.appendChild(E('div', { 'class': 'wb2-hint', 'style': 'margin:0 0 10px 0' }, [
+	var uCard = E('div', { 'class': 'wb2-update' });
+	uCard.appendChild(E('div', { 'class': 'wb2-hint', 'style': 'margin:0 0 8px 0' }, [
 		_('从 GitHub Release 检查并更新；luci 面板与网关二进制可分别更新。国内网络建议填 GitHub 代理前缀。')
 	]));
-	var uProxy = E('input', { 'type': 'text', 'value': '', 'style': 'width:320px', 'placeholder': 'https://ghproxy.net/' });
+	var uProxy = E('input', { 'type': 'text', 'value': '', 'placeholder': 'https://ghproxy.net/', 'style': 'flex:1;min-width:200px' });
 	var uMsg = E('span', { 'class': 'wb2-sub' });
-	var uVerBox = E('div', { 'class': 'wb2-sub', 'style': 'margin:8px 0' }, [ _('当前版本：读取中…') ]);
+	var uVerBox = E('div', { 'class': 'wb2-version' }, [ _('当前版本：读取中…') ]);
 	var uLatest = null;
 
 	// 读更新配置（仓库地址固定，无需用户填）
@@ -522,10 +534,12 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 			var luciChanged = d.luci_ver !== d.current_luci;
 			uVerBox.innerHTML = '';
 			uVerBox.appendChild(E('div', {}, [
-				_('网关：当前 ') + (d.current_wb || '—') + ' → ' + (d.wb_ver || '—') + (wbChanged ? '  ' + _('[可更新]') : '  ' + _('[最新]'))
+				_('网关：') + (d.current_wb || '—') + ' → ' + (d.wb_ver || '—') + ' ' +
+				E('span', { 'class': wbChanged ? 'up' : 'wb2-sub' }, [ wbChanged ? _('[可更新]') : _('[最新]') ])
 			]));
 			uVerBox.appendChild(E('div', {}, [
-				_('LuCI：当前 ') + (d.current_luci || '—') + ' → ' + (d.luci_ver || '—') + (luciChanged ? '  ' + _('[可更新]') : '  ' + _('[最新]'))
+				_('LuCI：') + (d.current_luci || '—') + ' → ' + (d.luci_ver || '—') + ' ' +
+				E('span', { 'class': luciChanged ? 'up' : 'wb2-sub' }, [ luciChanged ? _('[可更新]') : _('[最新]') ])
 			]));
 			if (d.upstream) uVerBox.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('上游二进制版本：') + d.upstream ]));
 			uMsg.textContent = _('检查完成');
@@ -551,16 +565,20 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 		return btn;
 	}
 
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ E('label', {}, [ _('GitHub 代理') ]), uProxy, uSaveCfg, E('span', { 'class': 'wb2-hint' }, [ _('留空=直连') ]) ]));
-	host.appendChild(uVerBox);
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ uCheck, installBtn('wb'), installBtn('luci') ]));
-	host.appendChild(E('div', { 'class': 'wb2-field' }, [ uMsg ]));
+	uCard.appendChild(E('div', { 'class': 'wb2-update-row' }, [
+		E('label', {}, [ _('GitHub 代理') ]), uProxy, uSaveCfg, E('span', { 'class': 'wb2-hint' }, [ _('留空=直连') ])
+	]));
+	uCard.appendChild(uVerBox);
+	uCard.appendChild(E('div', { 'class': 'wb2-actions-right' }, [ uCheck, installBtn('wb'), installBtn('luci') ]));
+	uCard.appendChild(uMsg);
+	host.appendChild(uCard);
+
 	host.appendChild(E('div', { 'class': 'wb2-sep' }, [ _('鸣谢') ]));
-	host.appendChild(E('div', { 'class': 'wb2-sub' }, [
+	host.appendChild(E('div', { 'class': 'wb2-credit' }, [
 		_('本插件：'),
 		E('a', { 'href': 'https://github.com/instant-R1chard/wbapi_panel_openwrt', 'target': '_blank' }, [ 'instant-R1chard/wbapi_panel_openwrt' ])
 	]));
-	host.appendChild(E('div', { 'class': 'wb2-sub' }, [
+	host.appendChild(E('div', { 'class': 'wb2-credit' }, [
 		_('上游网关（二进制来源）：'),
 		E('a', { 'href': 'https://github.com/misakano7545/workbuddy2api-panel', 'target': '_blank' }, [ 'misakano7545/workbuddy2api-panel' ])
 	]));
