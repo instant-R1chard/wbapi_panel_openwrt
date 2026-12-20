@@ -81,8 +81,9 @@ function apiKey() {
 }
 
 /* Generic panel API proxy. method: GET|POST|DELETE. body: JSON string or null.
+ * timeout: 可选，秒；轮询类调用必须传短超时（如 3），避免网关繁忙时长阻塞 rpcd。
  * Returns parsed JSON object, or { error, gateway_status } on failure. */
-function panelApi(method, path, body) {
+function panelApi(method, path, body, timeout) {
 	let addr = gatewayAddr();
 	let key = apiKey();
 	let auth = key != "" ? sprintf("-H 'Authorization: Bearer %s' ", key) : "";
@@ -93,8 +94,9 @@ function panelApi(method, path, body) {
 		if (tmp == "" || writefile(tmp, body) <= 0) return { error: "无法创建临时请求文件", gateway_status: 0 };
 		data = sprintf("-H 'Content-Type: application/json' --data-binary '@%s' ", tmp);
 	}
-	let cmd = sprintf("curl -sS --connect-timeout 2 --max-time 15 %s-X %s %s'http://%s/panel/api%s' 2>/dev/null",
-		auth, method || "GET", data, addr, path);
+	let mt = timeout != null ? timeout : 8;  // 默认 8s（原 15s 太长，网关繁忙会拖垮 rpcd）
+	let cmd = sprintf("curl -sS --connect-timeout 1 --max-time %d %s-X %s %s'http://%s/panel/api%s' 2>/dev/null",
+		mt, auth, method || "GET", data, addr, path);
 	let raw = execOutput(cmd);
 	if (tmp) unlink(tmp);
 	if (raw == null || trimStr(raw) == "") return { error: "网关未运行或无法连接", gateway_status: 0 };
@@ -157,10 +159,38 @@ function cmdOverview() {
 	return panelApi("GET", "/overview", null);
 }
 
+/* 仪表盘合并轮询：一次 ubus 调用返回 status + overview。
+ * 关键点：
+ *  1. 只调用一次网关 /overview（原来 status 和 overview 各调一次，重复）；
+ *  2. 用 3 秒短超时，网关繁忙时快速失败返回，绝不长时间阻塞单线程 rpcd；
+ *  3. 网关不可达时返回带 error 的空 overview，前端据此显示"网关繁忙"而非卡死。
+ * 前端 5s 轮询只调这一个方法，替代原来的 status+overview+logs 三个 RPC。 */
+function cmdDashboardPoll() {
+	let ov = panelApi("GET", "/overview", null, 3);
+	let cfg = readConfig() ?? {};
+	let ok = ov && !ov.error && type(ov) == "object";
+	return {
+		ok: true,
+		busy: !ok,
+		status: {
+			ok: true,
+			running: isRunning(),
+			enabled: enabled(),
+			version: ok && ov.version ? ov.version : null,
+			uptime_sec: ok && ov.uptime_sec ? ov.uptime_sec : 0,
+			auth_required: ok && ov.auth_required != null ? ov.auth_required : (trimStr(cfg.api_key) != ""),
+			listen: cfg.listen || ""
+		},
+		overview: ok ? ov : { error: ov && ov.error ? ov.error : "网关繁忙" }
+	};
+}
+
 /* 运行日志：显示插件自身（桥接器 / rpcd / logpoll）的运行日志，
- * 来自 OpenWrt 系统 logread，而不是网关 Web 面板的 /panel/api/logs。 */
+ * 来自 OpenWrt 系统 logread，而不是网关 Web 面板的 /panel/api/logs。
+ * 用 logread -l 从源头限制行数：完整 logread 在大日志量下很慢，
+ * 会拖住单线程的 rpcd（这个 RPC 曾随 5s 轮询反复调用）。 */
 function cmdLogs() {
-	let raw = execOutput("logread 2>/dev/null | grep -iE 'wb2api-bridge|logpoll|luci\\.wb2api' | tail -200");
+	let raw = execOutput("logread -l 400 2>/dev/null | grep -iE 'wb2api-bridge|logpoll|luci\\.wb2api' | tail -120");
 	let lines = split(raw ?? "", "\n");
 	let entries = [];
 	for (let i = 0; i < length(lines); i++) {
@@ -628,6 +658,7 @@ function cmdBootSet(args) {
 const METHODS = {
 	status: cmdStatus,
 	overview: cmdOverview,
+	dashboard_poll: cmdDashboardPoll,
 	logs: cmdLogs,
 	login_start: cmdLoginStart,
 	login_poll: cmdLoginPoll,
@@ -652,6 +683,7 @@ const METHODS = {
 const SIGNATURES = {
 	status: {},
 	overview: {},
+	dashboard_poll: {},
 	logs: {},
 	login_start: { site: "String" },
 	login_poll: { state: "String" },

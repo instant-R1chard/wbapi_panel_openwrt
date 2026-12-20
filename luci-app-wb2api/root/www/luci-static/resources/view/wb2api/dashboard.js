@@ -6,6 +6,7 @@
 
 var callStatus = rpc.declare({ object: 'luci.wb2api', method: 'status' });
 var callOverview = rpc.declare({ object: 'luci.wb2api', method: 'overview' });
+var callDashboardPoll = rpc.declare({ object: 'luci.wb2api', method: 'dashboard_poll' });
 var callLogs = rpc.declare({ object: 'luci.wb2api', method: 'logs' });
 var callService = rpc.declare({ object: 'luci.wb2api', method: 'service', params: ['action'] });
 var callConfigFull = rpc.declare({ object: 'luci.wb2api', method: 'config_full' });
@@ -141,15 +142,18 @@ var STYLE = [
 
 return view.extend({
 	load: function() {
-		return Promise.all([ callStatus(), callOverview(), callLogs(), callConfigFull(), callBridgeConfig() ]);
+		// 一次 dashboard_poll 拿 status+overview（原来 status+overview 各打一次网关），
+		// logs 单独首次加载，之后不再随轮询反复调用（logread 会拖慢单线程 rpcd）。
+		return Promise.all([ callDashboardPoll(), callLogs(), callConfigFull(), callBridgeConfig() ]);
 	},
 
 	render: function(data) {
-		var status = data[0] || {};
-		var overview = data[1] || {};
-		var logs = data[2] || {};
-		var cfgData = data[3] || {};
-		var bridge = data[4] || {};
+		var poll = data[0] || {};
+		var status = poll.status || {};
+		var overview = poll.overview || {};
+		var logs = data[1] || {};
+		var cfgData = data[2] || {};
+		var bridge = data[3] || {};
 		var cfg = cfgData.config || {};
 
 		var tabs = [
@@ -235,12 +239,21 @@ return view.extend({
 		if (logs && logs.error) logBox.textContent = logs.error;
 		else renderLogs(logs);
 
+		// 轮询只调一个聚合方法（3s 短超时、单次网关调用），不再每 5s 打 3 个 RPC。
+		// 网关繁忙时后端返回 busy=true，前端显示提示但不阻塞；日志改为手动刷新。
 		var self = this;
 		self.pollId = poll.add(function() {
-			Promise.all([ callStatus(), callOverview(), callLogs() ]).then(function(d) {
-				renderStatus(d[0] || {}); renderOverview(d[1] || {}); renderLogs(d[2] || {});
+			callDashboardPoll().then(function(d) {
+				if (!d || !d.status) return;
+				renderStatus(d.status);
+				if (d.busy) {
+					var t = document.getElementById('wb2-ver');
+					if (t) t.textContent = _('网关繁忙（正在处理外部 API 请求）');
+				} else {
+					renderOverview(d.overview || {});
+				}
 			});
-		}, 5);
+		}, 10);
 		this.onremove = function() { poll.remove(self.pollId); };
 
 		return view;
@@ -340,8 +353,10 @@ function refreshLogs() { callLogs().then(function(d) { renderLogs(d); }); }
 function doService(action) {
 	callService(action).then(function(d) {
 		ui.addNotification(null, E('p', {}, [ d && d.error ? d.error : _('操作完成：') + action ]));
-		return Promise.all([ callStatus(), callOverview() ]).then(function(r) {
-			renderStatus(r[0] || {}); renderOverview(r[1] || {});
+		return callDashboardPoll().then(function(p) {
+			if (!p || !p.status) return;
+			renderStatus(p.status);
+			if (!p.busy) renderOverview(p.overview || {});
 		});
 	});
 }

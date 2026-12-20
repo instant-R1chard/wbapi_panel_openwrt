@@ -6,6 +6,7 @@
 				"luci.wb2api": [
 					"status",
 					"overview",
+					"dashboard_poll",
 					"logs",
 					"config",
 					"config_full",
