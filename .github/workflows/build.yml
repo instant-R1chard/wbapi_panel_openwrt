@@ -82,7 +82,7 @@ jobs:
             echo "沿用上次版本号: $V"
           fi
           printf 'WB_VER=%s\nLUCI_VER=%s\n' "$V" "$V" > version.env
-          printf '%s' "$V" > .build-version
+          printf '%s' "$V" > build-version.txt
           echo "injected version: $V" >> "$GITHUB_STEP_SUMMARY"
           echo "RESOLVED_VERSION=$V" >> "$GITHUB_ENV"
           cat version.env
@@ -209,7 +209,7 @@ jobs:
           name: wb2api-openwrt-25.12-${{ matrix.openwrt_arch }}
           path: |
             dist-fast/*
-            .build-version
+            build-version.txt
           if-no-files-found: error
 
   release:
@@ -236,7 +236,11 @@ jobs:
           UPSTREAM_REF: ${{ env.UPSTREAM_REF }}
         run: |
           set -euo pipefail
-          V=$(find artifacts -name '.build-version' -type f | head -1 | xargs cat 2>/dev/null | tr -d '\n' || true)
+          V=$(find artifacts -name 'build-version.txt' -type f | head -1 | xargs cat 2>/dev/null | tr -d '\n' || true)
+          # 兜底：从 apk 文件名解析（wb2api-1.0.1-r1.apk → 1.0.1-r1）
+          if [ -z "$V" ]; then
+            V=$(find artifacts -name 'wb2api-*.apk' -type f | head -1 | xargs basename 2>/dev/null | sed -E 's/^wb2api-(.*)\.apk$/\1/' || true)
+          fi
           [ -n "$V" ] || V="1.0.0-r1"
           echo "release version: $V"
           echo "BUILD_VERSION=$V" >> "$GITHUB_ENV"
