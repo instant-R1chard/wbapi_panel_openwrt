@@ -1,0 +1,10 @@
+{
+  "version": "1.0.1-r1",
+  "upstream_version": "v2026.12.19.1002",
+  "wb_ver": "1.0.1-r1",
+  "luci_ver": "1.0.1-r1",
+  "assets": [
+    "wb2api-openwrt-25.12-aarch64_cortex-a53.zip",
+    "wb2api-openwrt-25.12-x86_64.zip"
+  ]
+}

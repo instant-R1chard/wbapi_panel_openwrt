@@ -459,20 +459,29 @@ function updLog(msg) {
 	execOutput(sprintf("logger -t luci.wb2api %s 2>/dev/null", shQuote("" + msg)));
 }
 
-/* 最新 Release tag —— 走 github.com/releases/latest 的 302 Location（可走代理）。
- * 不用 api.github.com：国内常超时（XHR timeout），且 ghproxy 不支持 API（403 Invalid input）。
- * 关键：curl 不能 -L 跟随重定向（ghproxy 把 Location 改成相对路径会死循环），
- * 用 -D - 输出响应头、-o /dev/null 丢弃 body，从 Location 提取 releases/tag/<tag>。 */
-function latestTag(proxy) {
+/* 读取仓库根的 latest.json 静态 manifest（走 raw.githubusercontent.com，可走代理）。
+ * 这是检查更新的唯一数据源——实测 raw 走 ghproxy 100% 稳定，
+ * 而 github.com/releases/latest 的 302 探测时好时坏、api.github.com 被 ghproxy 拒绝。
+ * 返回 { version, upstream_version, assets, tag }；失败返回 { error }。 */
+function latestManifest(proxy) {
 	let s = updateSettings();
-	let url = "https://github.com/" + s.repo + "/releases/latest";
+	let url = "https://raw.githubusercontent.com/" + s.repo + "/main/latest.json";
 	if (proxy != "" && proxy != null) url = proxy + url;
-	updLog("检查更新: 读取 latest, URL=" + url);
-	let hdr = execOutput(sprintf("curl -sS -D - -o /dev/null --connect-timeout 3 --max-time 8 %s 2>/dev/null | grep -i '^location:'", shQuote(url)));
-	let m = match(hdr, /releases\/tag\/([A-Za-z0-9_.-]+)/);
-	if (m) updLog("检查更新: 获取到 tag=" + m[1]);
-	else updLog("检查更新: 未获取到 tag（Location 头为空或网络超时）");
-	return m ? m[1] : "";
+	updLog("检查更新: 读取 latest.json, URL=" + url);
+	let raw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 10 %s 2>/dev/null", shQuote(url)));
+	if (raw == null || trimStr(raw) == "") return { error: "无法读取版本清单，请检查网络或代理前缀" };
+	let m = null;
+	try { m = json(raw); } catch (e) { return { error: "版本清单不是合法 JSON" }; }
+	if (!m || !m.version) return { error: "版本清单缺少 version 字段" };
+	updLog("检查更新: latest.json 解析成功, version=" + m.version + ", upstream=" + (m.upstream_version ?? ""));
+	// tag 从 version 推导（v 前缀）；下载 URL 用 github.com/releases/download/<tag>/<file>
+	let tag = match(m.version, /^v(.+)$/) ? m.version : ("v" + m.version);
+	return {
+		version: m.version,
+		upstream_version: m.upstream_version ?? "",
+		assets: m.assets ?? [],
+		tag: tag
+	};
 }
 
 /* Release 资产下载 URL（走 github.com，可走代理）。 */
@@ -537,36 +546,14 @@ function releaseZipName(arch) {
 	return "wb2api-openwrt-25.12-" + arch + ".zip";
 }
 
-/* 读取最新 Release 的 tag 与 versions.json（全部走 github.com，可走代理）。
- * 返回 { tag, manifest, upstream }；versions.json 读不到时 manifest 为 null，
- * 此时用 tag 去掉前导 v 作为版本号。 */
-function latestRelease(proxy) {
-	let tag = latestTag(proxy);
-	if (tag == "") return { error: "无法读取最新 Release，请检查网络或代理前缀" };
-	let manifest = null;
-	let murl = assetURL(tag, "versions.json", proxy);
-	updLog("检查更新: 读取 versions.json, URL=" + murl);
-	let mraw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 8 %s 2>/dev/null", shQuote(murl)));
-	try { manifest = json(mraw); } catch (e) {}
-	if (manifest) updLog("检查更新: versions.json 解析成功(tag 为准), manifest.version=" + (manifest.version ?? "?"));
-	else updLog("检查更新: versions.json 读取失败（将用 tag 作版本号）");
-	return { tag: tag, manifest: manifest };
-}
-
-/* 检查更新：读最新 Release 的 versions.json，与本机版本对比。
+/* 检查更新：读 latest.json 静态清单，与本机版本对比。
  * 不再区分网关 / LuCI —— 统一按本仓库 Release 版本检查，统一走 install.sh 更新。 */
 function cmdUpdateCheck() {
 	let s = updateSettings();
-	let r = latestRelease(s.proxy);
-	if (r.error) return r;
-	let tag = r.tag;
-	let manifest = r.manifest;
-
-	// 版本号以 tag 为准（来自 releases/latest 的 302，最权威），
-	// manifest.version 仅作兜底——历史 release 的 versions.json 可能写错版本。
-	let vm = match(tag, /^v(.+)$/);
-	let latest = vm ? vm[1] : tag;
-	let upstream = manifest ? (manifest.upstream_version ?? "") : "";
+	let m = latestManifest(s.proxy);
+	if (m.error) return m;
+	let latest = m.version;
+	let upstream = m.upstream_version;
 	let arch = deviceArch();
 	let zip = releaseZipName(arch);
 	let current = installedVersion("wb2api");
@@ -584,7 +571,7 @@ function cmdUpdateCheck() {
 		arch: arch,
 		asset: zip,
 		asset_ready: true,
-		release_url: "https://github.com/" + s.repo + "/releases/tag/" + tag
+		release_url: "https://github.com/" + s.repo + "/releases/tag/" + m.tag
 	};
 }
 
@@ -592,8 +579,9 @@ function cmdUpdateCheck() {
  * 交给 update_install 执行其中的 install.sh。 */
 function cmdUpdateDownload(args) {
 	let s = updateSettings();
-	let tag = latestTag(s.proxy);
-	if (tag == "") return { error: "无法读取最新 Release，请检查网络或代理前缀" };
+	let m = latestManifest(s.proxy);
+	if (m.error) return m;
+	let tag = m.tag;
 	let arch = deviceArch();
 	let zip = releaseZipName(arch);
 	let url = assetURL(tag, zip, s.proxy);

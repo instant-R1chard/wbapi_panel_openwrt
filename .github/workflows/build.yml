@@ -341,3 +341,34 @@ jobs:
             --title "wb2api OpenWrt $V" \
             --notes "$NOTES"
           echo "release created: $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      # 维护仓库根的 latest.json（面板通过 raw.githubusercontent.com 读取，稳定可靠）。
+      # 用 GitHub API 直接写文件，带 [skip ci] 避免触发新构建循环。
+      - name: Update latest.json manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_REF: ${{ env.UPSTREAM_REF }}
+        run: |
+          set -euo pipefail
+          V="${BUILD_VERSION:-1.0.0-r1}"
+          export LATEST_VER="$V" LATEST_UP="${UPSTREAM_REF:-}"
+          python3 - <<'PY' > latest.json.new
+          import json, os, glob
+          v = os.environ["LATEST_VER"]
+          up = os.environ.get("LATEST_UP", "")
+          assets = sorted(os.path.basename(p) for p in glob.glob("release/*.zip"))
+          print(json.dumps({"version": v, "upstream_version": up, "wb_ver": v, "luci_ver": v, "assets": assets}, ensure_ascii=False, indent=2))
+          PY
+          SHA=$(gh api "repos/${{ github.repository }}/contents/latest.json?ref=main" --jq '.sha' 2>/dev/null || true)
+          CONTENT=$(base64 -w0 < latest.json.new)
+          if [ -n "$SHA" ]; then
+            gh api --method PUT "repos/${{ github.repository }}/contents/latest.json" \
+              -f message="chore: update latest.json to $V [skip ci]" \
+              -f content="$CONTENT" \
+              -f sha="$SHA" >/dev/null 2>&1 || echo "更新 latest.json 失败（可忽略）"
+          else
+            gh api --method PUT "repos/${{ github.repository }}/contents/latest.json" \
+              -f message="chore: create latest.json $V [skip ci]" \
+              -f content="$CONTENT" >/dev/null 2>&1 || echo "创建 latest.json 失败（可忽略）"
+          fi
+          echo "latest.json updated to $V" >> "$GITHUB_STEP_SUMMARY"
