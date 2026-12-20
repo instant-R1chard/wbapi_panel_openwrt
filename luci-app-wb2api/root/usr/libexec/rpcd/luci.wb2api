@@ -453,17 +453,40 @@ function updateSettings() {
 	return { proxy: proxy, repo: repo };
 }
 
-/* 拼 GitHub URL：有代理前缀时前置它。 */
+/* GitHub API URL —— 永远直连。ghproxy 类代理只代理 github.com 的下载，
+ * 不代理 api.github.com（返回 "Invalid input" 403 非 JSON），所以 API 请求不走代理。 */
+function ghAPIURL(apiPath) {
+	let s = updateSettings();
+	return "https://api.github.com/repos/" + s.repo + apiPath;
+}
+
+/* 下载类 URL：有代理前缀时前置它（仅用于 github.com 的 release 资产下载）。 */
 function ghURL(apiPath, proxy) {
 	let raw = "https://api.github.com/repos/" + updateSettings().repo + apiPath;
 	if (proxy != "" && proxy != null) return proxy + raw;
 	return raw;
 }
 
-/* 读本机已安装版本：apk info -v <pkg>。 */
+/* 读本机已安装版本。
+ * 注意：apk info -v 是 verbose（输出 description），不是版本号！
+ * 正确做法：从 /lib/apk/db/installed 按 P:包名 匹配取紧随的 V:版本。 */
 function installedVersion(pkg) {
-	let v = trimStr(execOutput(sprintf("apk info -v %s 2>/dev/null | head -1", shQuote(pkg))));
-	return v;
+	let db = readfile("/lib/apk/db/installed");
+	if (db == null || db == "") return "";
+	let lines = split(db, "\n");
+	let want = false;
+	for (let i = 0; i < length(lines); i++) {
+		let l = lines[i];
+		if (trimStr(l) == "") { want = false; continue; }  // 空行=记录分隔
+		let pm = match(l, /^P:(.*)$/);
+		if (pm) {
+			want = (trimStr(pm[1]) == pkg);
+		} else if (want) {
+			let vm = match(l, /^V:(.*)$/);
+			if (vm) return trimStr(vm[1]);
+		}
+	}
+	return "";
 }
 
 function cmdUpdateConfig() {
@@ -500,11 +523,11 @@ function releaseZipName(arch) {
 
 /* 读取最新 Release 元数据。 */
 function latestRelease(proxy) {
-	let raw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 20 %s 2>/dev/null", shQuote(ghURL("/releases/latest", proxy))));
-	if (raw == null || trimStr(raw) == "") return { error: "无法访问 GitHub，请检查网络或代理前缀" };
+	let raw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 20 %s 2>/dev/null", shQuote(ghAPIURL("/releases/latest"))));
+	if (raw == null || trimStr(raw) == "") return { error: "无法访问 GitHub API，请检查网络（API 请求不走代理）" };
 	let rel = null;
-	try { rel = json(raw); } catch (e) { return { error: "GitHub 响应不是合法 JSON" }; }
-	if (!rel || rel.error || !rel.tag_name) return { error: "未找到 Release" };
+	try { rel = json(raw); } catch (e) { return { error: "GitHub API 响应不是合法 JSON（API 直连，请检查网络/代理无关）" }; }
+	if (!rel || rel.error || !rel.tag_name) return { error: "未找到 Release（API 直连返回异常）" };
 	return { rel: rel };
 }
 
