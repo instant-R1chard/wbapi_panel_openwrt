@@ -30,6 +30,7 @@
 					"bridge_service",
 					"boot_set",
 					"update_config_save",
+					"update_download",
 					"update_install"
 				]
 			}

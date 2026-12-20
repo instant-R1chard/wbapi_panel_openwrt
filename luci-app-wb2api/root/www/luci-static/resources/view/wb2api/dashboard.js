@@ -27,7 +27,8 @@ var callUpdateConfigSave = rpc.declare({
 	object: 'luci.wb2api', method: 'update_config_save', params: ['proxy', 'repo']
 });
 var callUpdateCheck = rpc.declare({ object: 'luci.wb2api', method: 'update_check' });
-var callUpdateInstall = rpc.declare({ object: 'luci.wb2api', method: 'update_install', params: ['file'] });
+var callUpdateDownload = rpc.declare({ object: 'luci.wb2api', method: 'update_download' });
+var callUpdateInstall = rpc.declare({ object: 'luci.wb2api', method: 'update_install', params: ['dir'] });
 
 var fmt = function(v) {
 	return (v === null || v === undefined || v === '') ? '—' : Number(v).toLocaleString('zh-CN');
@@ -131,6 +132,8 @@ var STYLE = [
 	'.wb2-update-row input{flex:1;min-width:200px}' +
 	'.wb2-version{margin:10px 0;padding:8px 10px;border-left:3px solid var(--primary-color-medium,#4da3ff);background:var(--background-color-medium,transparent);font-size:13px;line-height:1.7}' +
 	'.wb2-version .up{color:var(--success-color-high,inherit)}' +
+	/* 更新操作日志：单行动态更新 */
+	'.wb2-update-log{margin:8px 0 0;padding:6px 10px;border:1px solid var(--border-color,currentColor);border-radius:4px;background:var(--background-color-medium,transparent);font-size:12px;line-height:1.5;color:var(--text-color-high,currentColor);min-height:18px}' +
 	/* 鸣谢居中 */
 	'.wb2-credit{text-align:center;line-height:1.9;margin:8px 0}' +
 	'.wb2-credit a{margin-left:4px}'
@@ -318,12 +321,17 @@ function renderLogs(d) {
 	if (!box) return;
 	if (d && d.error) { box.textContent = d.error; return; }
 	var entries = (d && d.entries) || [];
-	if (!entries.length) { box.textContent = _('暂无日志'); return; }
-	box.textContent = entries.map(function(e) {
-		var t = e.ts || e.time || '';
-		if (typeof t === 'number') { try { t = new Date(t * 1000).toLocaleString('zh-CN'); } catch (x) {} }
-		return '[' + t + '] [' + (e.level || '') + '] [' + (e.channel || '') + '] ' + (e.text || e.message || '');
-	}).join('\n');
+	if (!entries.length) { box.textContent = _('暂无插件日志'); return; }
+	// 插件自身日志来自 logread：整行文本在 text 里，无需再拼 ts/level/channel
+	if (d && d.source === 'logread') {
+		box.textContent = entries.map(function(e) { return e.text || ''; }).join('\n');
+	} else {
+		box.textContent = entries.map(function(e) {
+			var t = e.ts || e.time || '';
+			if (typeof t === 'number') { try { t = new Date(t * 1000).toLocaleString('zh-CN'); } catch (x) {} }
+			return '[' + t + '] [' + (e.level || '') + '] [' + (e.channel || '') + '] ' + (e.text || e.message || '');
+		}).join('\n');
+	}
 	box.scrollTop = box.scrollHeight;
 }
 
@@ -501,12 +509,14 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 	host.appendChild(E('div', { 'class': 'wb2-sep' }, [ _('在线更新') ]));
 	var uCard = E('div', { 'class': 'wb2-update' });
 	uCard.appendChild(E('div', { 'class': 'wb2-hint', 'style': 'margin:0 0 8px 0' }, [
-		_('从 GitHub Release 检查并更新；luci 面板与网关二进制可分别更新。国内网络建议填 GitHub 代理前缀。')
+		_('通过本仓库 GitHub Release 检查更新，下载对应架构的完整包后用 install.sh 一键更新（网关与 LuCI 同时更新）。国内网络建议填 GitHub 代理前缀。')
 	]));
 	var uProxy = E('input', { 'type': 'text', 'value': '', 'placeholder': 'https://ghproxy.net/', 'style': 'flex:1;min-width:200px' });
-	var uMsg = E('span', { 'class': 'wb2-sub' });
+	var uLog = E('div', { 'class': 'wb2-update-log' }, [ _('待检查更新') ]);
 	var uVerBox = E('div', { 'class': 'wb2-version' }, [ _('当前版本：读取中…') ]);
-	var uLatest = null;
+	var uInfo = null;   // 检查结果
+	var uDir = null;    // 下载解压后的临时目录
+	var uState = 'idle';
 
 	// 读更新配置（仓库地址固定，无需用户填）
 	callUpdateConfig().then(function(d) {
@@ -518,59 +528,98 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 
 	var uSaveCfg = E('button', { 'class': 'btn' }, [ _('保存代理') ]);
 	uSaveCfg.onclick = function() {
-		uMsg.textContent = _('保存中…');
+		uLog.textContent = _('保存代理设置…');
 		callUpdateConfigSave(uProxy.value.trim(), '').then(function(d) {
-			uMsg.textContent = (d && d.error) || (d && d.message || _('已保存'));
+			uLog.textContent = (d && d.error) || (d && d.message || _('已保存'));
 		});
 	};
 
-	var uCheck = E('button', { 'class': 'btn cbi-button-apply' }, [ _('检查更新') ]);
-	uCheck.onclick = function() {
-		uMsg.textContent = _('检查中…');
+	var uBtn = E('button', { 'class': 'btn cbi-button-apply' }, [ _('检查更新') ]);
+	// 更新按钮状态机：idle/check_failed → checking → download → downloading → install → installing → success/failed
+	function setUState(st, label) {
+		uState = st;
+		uBtn.textContent = label;
+		var busy = (st === 'checking' || st === 'downloading' || st === 'installing');
+		uBtn.disabled = busy;
+		uBtn.className = 'btn ' + (st === 'success' ? '' : 'cbi-button-apply');
+	}
+
+	function doCheck() {
+		setUState('checking', _('检查中…'));
+		uLog.textContent = _('正在检查本仓库 Release…');
 		callUpdateCheck().then(function(d) {
-			if (d && d.error) { uMsg.textContent = d.error; return; }
-			uLatest = d;
-			var wbChanged = d.wb_ver !== d.current_wb;
-			var luciChanged = d.luci_ver !== d.current_luci;
+			if (!d || d.error) {
+				setUState('check_failed', _('重新检查'));
+				uLog.textContent = _('检查失败：') + (d && d.error || _('未知错误'));
+				return;
+			}
+			uInfo = d;
 			uVerBox.innerHTML = '';
 			uVerBox.appendChild(E('div', {}, [
-				_('网关：') + (d.current_wb || '—') + ' → ' + (d.wb_ver || '—') + ' ' +
-				E('span', { 'class': wbChanged ? 'up' : 'wb2-sub' }, [ wbChanged ? _('[可更新]') : _('[最新]') ])
-			]));
-			uVerBox.appendChild(E('div', {}, [
-				_('LuCI：') + (d.current_luci || '—') + ' → ' + (d.luci_ver || '—') + ' ' +
-				E('span', { 'class': luciChanged ? 'up' : 'wb2-sub' }, [ luciChanged ? _('[可更新]') : _('[最新]') ])
+				_('当前版本：') + (d.current || '—') + _(' · 最新：') + (d.version || '—') + ' ' +
+				E('span', { 'class': d.has_update ? 'up' : 'wb2-sub' }, [ d.has_update ? _('[可更新]') : _('[最新]') ])
 			]));
 			if (d.upstream) uVerBox.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('上游二进制版本：') + d.upstream ]));
-			uMsg.textContent = _('检查完成');
-		});
-	};
-
-	function installBtn(kind) {
-		var btn = E('button', { 'class': 'btn' }, [ _('更新') + ' ' + (kind === 'wb' ? _('网关') : _('LuCI')) ]);
-		btn.onclick = function() {
-			if (!uLatest) { uMsg.textContent = _('请先检查更新'); return; }
-			var file = null;
-			for (var i = 0; i < (uLatest.assets || []).length; i++) {
-				var a = uLatest.assets[i];
-				if (kind === 'wb' && /^wb2api-.*\.apk$/.test(a) && a.indexOf('luci') < 0) { file = a; break; }
-				if (kind === 'luci' && /^luci-app-wb2api-.*\.apk$/.test(a)) { file = a; break; }
+			if (d.has_update) {
+				setUState('download', _('下载更新'));
+				uLog.textContent = _('发现新版本 ') + d.version + _('，点击下载更新包');
+			} else {
+				setUState('idle', _('检查更新'));
+				uLog.textContent = _('已是最新版本');
 			}
-			if (!file) { uMsg.textContent = _('未找到对应的 apk 资源'); return; }
-			uMsg.textContent = _('安装中：') + file;
-			callUpdateInstall(file).then(function(d) {
-				uMsg.textContent = (d && d.error) || ((d && d.message) + _(' — 请重启对应服务后生效'));
-			});
-		};
-		return btn;
+		}).catch(function(e) {
+			setUState('check_failed', _('重新检查'));
+			uLog.textContent = _('检查异常：') + (e && e.message || e);
+		});
 	}
+
+	function doDownload() {
+		setUState('downloading', _('下载中…'));
+		uLog.textContent = _('正在下载 ') + (uInfo && uInfo.asset || _('更新包')) + _('…');
+		callUpdateDownload().then(function(d) {
+			if (!d || d.error) {
+				setUState('check_failed', _('重新检查'));
+				uLog.textContent = _('下载失败：') + (d && d.error || _('未知错误'));
+				return;
+			}
+			uDir = d.dir;
+			setUState('install', _('开始更新'));
+			uLog.textContent = d.message || _('更新包已就绪，点击开始更新');
+		}).catch(function(e) {
+			setUState('check_failed', _('重新检查'));
+			uLog.textContent = _('下载异常：') + (e && e.message || e);
+		});
+	}
+
+	function doInstall() {
+		setUState('installing', _('更新中…'));
+		uLog.textContent = _('正在执行 install.sh，请勿断开…');
+		callUpdateInstall(uDir).then(function(d) {
+			if (!d || d.error) {
+				setUState('failed', _('更新失败'));
+				uLog.textContent = _('更新失败：') + (d && d.error || _('未知错误'));
+				return;
+			}
+			setUState('success', _('更新成功'));
+			uLog.textContent = _('更新成功，请重启网关与桥接器使新版本生效');
+		}).catch(function(e) {
+			setUState('failed', _('更新失败'));
+			uLog.textContent = _('更新异常：') + (e && e.message || e);
+		});
+	}
+
+	uBtn.onclick = function() {
+		if (uState === 'idle' || uState === 'check_failed' || uState === 'success' || uState === 'failed') doCheck();
+		else if (uState === 'download') doDownload();
+		else if (uState === 'install') doInstall();
+	};
 
 	uCard.appendChild(E('div', { 'class': 'wb2-update-row' }, [
 		E('label', {}, [ _('GitHub 代理') ]), uProxy, uSaveCfg, E('span', { 'class': 'wb2-hint' }, [ _('留空=直连') ])
 	]));
 	uCard.appendChild(uVerBox);
-	uCard.appendChild(E('div', { 'class': 'wb2-actions-right' }, [ uCheck, installBtn('wb'), installBtn('luci') ]));
-	uCard.appendChild(uMsg);
+	uCard.appendChild(E('div', { 'class': 'wb2-actions-right' }, [ uBtn ]));
+	uCard.appendChild(uLog);
 	host.appendChild(uCard);
 
 	host.appendChild(E('div', { 'class': 'wb2-sep' }, [ _('鸣谢') ]));

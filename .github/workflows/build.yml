@@ -231,7 +231,7 @@ jobs:
         with:
           path: artifacts
 
-      - name: Build release assets + manifest
+      - name: Build release packages + manifest
         env:
           UPSTREAM_REF: ${{ env.UPSTREAM_REF }}
         run: |
@@ -244,21 +244,43 @@ jobs:
           [ -n "$V" ] || V="1.0.0-r1"
           echo "release version: $V"
           echo "BUILD_VERSION=$V" >> "$GITHUB_ENV"
-          mkdir -p release
-          # apk 在 artifact 的 dist-fast/ 子目录里，用 find 递归收集，避免漏拷
-          find artifacts -type f \( -name '*.apk' -o -name 'install.sh' -o -name 'sha256sums.txt' \) -exec cp {} release/ \;
-          # 生成版本清单，供面板检查更新用
+          rm -rf release && mkdir -p release
+          # 与 action artifacts 一样：每个架构单独打一个 zip（install.sh 在包根，便于直接 sh install.sh）
+          python3 - <<'PY'
+          import os, glob, zipfile
+          art_root = "artifacts"
+          out_root = "release"
+          for d in sorted(glob.glob(os.path.join(art_root, "wb2api-openwrt-25.12-*"))):
+              if not os.path.isdir(d):
+                  continue
+              arch = os.path.basename(d).replace("wb2api-openwrt-25.12-", "")
+              zpath = os.path.join(out_root, f"wb2api-openwrt-25.12-{arch}.zip")
+              # 收集该架构 artifact 里的所有文件；把 dist-fast/ 下的文件平铺到 zip 根
+              files = []
+              for dp, _, fn in os.walk(d):
+                  for f in fn:
+                      files.append(os.path.join(dp, f))
+              with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+                  for f in files:
+                      rel = os.path.relpath(f, d)
+                      # dist-fast/install.sh 等平铺到根，build-version.txt 保留
+                      base = os.path.basename(rel)
+                      arcname = base if rel.startswith("dist-fast" + os.sep) else rel
+                      z.write(f, arcname)
+              print("packaged", zpath, "with", len(files), "files")
+          PY
+          # 生成版本清单：assets 现在列出每个架构的 zip 包
           python3 - <<'PY'
           import json, os, glob
           v = os.environ.get("BUILD_VERSION") or "1.0.0-r1"
           upstream = os.environ.get("UPSTREAM_REF", "")
-          apks = sorted(os.path.basename(p) for p in glob.glob("release/*.apk"))
+          zips = sorted(os.path.basename(p) for p in glob.glob("release/*.zip"))
           manifest = {
             "version": v,
             "upstream_version": upstream,
             "wb_ver": v,
             "luci_ver": v,
-            "assets": apks,
+            "assets": zips,
           }
           with open("release/versions.json", "w") as f:
               json.dump(manifest, f, ensure_ascii=False, indent=2)
@@ -295,12 +317,12 @@ jobs:
           - x86_64
           - aarch64_cortex-a53（arm64）
 
-          ### 安装
-          下载对应架构的 artifact 包，解压后在路由器执行：
+          ### 安装（每个架构一个 zip 包）
+          下载对应架构的 zip，解压后在路由器执行：
           \`\`\`sh
-          cd <解压目录> && sh install.sh
+          unzip wb2api-openwrt-25.12-<架构>.zip -d wb2api && cd wb2api && sh install.sh
           \`\`\`
-          安装后访问面板 \`http://<路由器地址>:7863/panel/\`。
+          安装后访问面板 \`http://<路由器地址>:7863/panel/\`。也可以在 LuCI 面板「设置 → 在线更新」里一键更新。
 
           ### 文件
           \`\`\`

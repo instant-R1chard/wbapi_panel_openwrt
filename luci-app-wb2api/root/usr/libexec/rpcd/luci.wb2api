@@ -157,8 +157,18 @@ function cmdOverview() {
 	return panelApi("GET", "/overview", null);
 }
 
+/* 运行日志：显示插件自身（桥接器 / rpcd / logpoll）的运行日志，
+ * 来自 OpenWrt 系统 logread，而不是网关 Web 面板的 /panel/api/logs。 */
 function cmdLogs() {
-	return panelApi("GET", "/logs", null);
+	let raw = execOutput("logread 2>/dev/null | grep -iE 'wb2api-bridge|logpoll|luci\\.wb2api' | tail -200");
+	let lines = split(raw ?? "", "\n");
+	let entries = [];
+	for (let i = 0; i < length(lines); i++) {
+		let l = trimStr(lines[i]);
+		if (l == "") continue;
+		push(entries, { text: l });
+	}
+	return { ok: true, source: "logread", entries: entries };
 }
 
 function cmdLoginStart(args) {
@@ -476,17 +486,37 @@ function cmdUpdateConfigSave(args) {
 	return { ok: true, message: "更新配置已保存" };
 }
 
-/* 检查更新：读最新 Release 的 versions.json，与本机版本对比。 */
-function cmdUpdateCheck() {
-	let s = updateSettings();
-	let url = ghURL("/releases/latest", s.proxy);
-	let raw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 20 %s 2>/dev/null", shQuote(url)));
+/* 本设备对应的 OpenWrt 架构名（与 Release 资产 zip 后缀一致）。 */
+function deviceArch() {
+	let m = trimStr(execOutput("uname -m 2>/dev/null"));
+	if (m == "x86_64" || m == "amd64") return "x86_64";
+	if (m == "aarch64" || m == "arm64") return "aarch64_cortex-a53";
+	return m;
+}
+
+function releaseZipName(arch) {
+	return "wb2api-openwrt-25.12-" + arch + ".zip";
+}
+
+/* 读取最新 Release 元数据。 */
+function latestRelease(proxy) {
+	let raw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 20 %s 2>/dev/null", shQuote(ghURL("/releases/latest", proxy))));
 	if (raw == null || trimStr(raw) == "") return { error: "无法访问 GitHub，请检查网络或代理前缀" };
 	let rel = null;
 	try { rel = json(raw); } catch (e) { return { error: "GitHub 响应不是合法 JSON" }; }
 	if (!rel || rel.error || !rel.tag_name) return { error: "未找到 Release" };
+	return { rel: rel };
+}
 
-	// versions.json 作为 Release asset，需要取其下载 URL（带代理）
+/* 检查更新：读最新 Release 的 versions.json，与本机版本对比。
+ * 不再区分网关 / LuCI —— 统一按本仓库 Release 版本检查，统一走 install.sh 更新。 */
+function cmdUpdateCheck() {
+	let s = updateSettings();
+	let r = latestRelease(s.proxy);
+	if (r.error) return r;
+	let rel = r.rel;
+
+	// versions.json 作为 Release asset，取其下载 URL（带代理）
 	let manifest = null;
 	let assets = rel.assets ?? [];
 	for (let i = 0; i < length(assets); i++) {
@@ -498,53 +528,73 @@ function cmdUpdateCheck() {
 			break;
 		}
 	}
-	if (!manifest) {
-		// 没有 manifest 时退回用 tag 当版本号
-		manifest = { version: `${rel.tag_name}`, wb_ver: `${rel.tag_name}`, luci_ver: `${rel.tag_name}`, assets: [] };
+	let latest = manifest && manifest.version ? manifest.version : `${rel.tag_name}`;
+	let upstream = manifest ? (manifest.upstream_version ?? "") : "";
+	let arch = deviceArch();
+	let zip = releaseZipName(arch);
+	let hasZip = false;
+	for (let i = 0; i < length(assets); i++) {
+		if (assets[i] && assets[i].name == zip) { hasZip = true; break; }
 	}
+	let current = installedVersion("wb2api");
+	let curLuci = installedVersion("luci-app-wb2api");
+	if (current == "") current = curLuci;
 	return {
 		ok: true,
-		latest: rel.tag_name,
-		version: manifest.version ?? rel.tag_name,
-		wb_ver: manifest.wb_ver ?? manifest.version ?? rel.tag_name,
-		luci_ver: manifest.luci_ver ?? manifest.version ?? rel.tag_name,
-		upstream: manifest.upstream_version ?? "",
-		assets: manifest.assets ?? [],
-		current_wb: installedVersion("wb2api"),
-		current_luci: installedVersion("luci-app-wb2api"),
+		version: latest,
+		current: current,
+		current_wb: current,
+		current_luci: curLuci,
+		has_update: (latest != current),
+		upstream: upstream,
+		arch: arch,
+		asset: zip,
+		asset_ready: hasZip,
 		release_url: rel.html_url ?? ""
 	};
 }
 
-/* 安装更新：下载指定 apk 到 /tmp 后用 apk add --allow-untrusted 安装。
- * 返回 ok + 需要重启的提示（面板据此提示用户，不自动重启网关）。 */
-function cmdUpdateInstall(args) {
-	let file = trimStr(args.file);
-	if (!match(file, /^[A-Za-z0-9_.-]+\.apk$/)) return { error: "非法的 apk 文件名" };
+/* 下载更新：取本架构的 Release zip，解压到 /tmp/wb2api-update.XXXXXX，
+ * 交给 update_install 执行其中的 install.sh。 */
+function cmdUpdateDownload(args) {
 	let s = updateSettings();
-	// 用 releases/latest 找到该 asset 的下载 URL
-	let raw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 20 %s 2>/dev/null", shQuote(ghURL("/releases/latest", s.proxy))));
-	let rel = null;
-	try { rel = json(raw); } catch (e) { return { error: "无法读取 Release 信息" }; }
+	let r = latestRelease(s.proxy);
+	if (r.error) return r;
+	let rel = r.rel;
+	let arch = deviceArch();
+	let zip = releaseZipName(arch);
 	let url = "";
-	let as = rel.assets ?? [];
-	for (let ai = 0; ai < length(as); ai++) {
-		if (as[ai] && as[ai].name == file) { url = as[ai].browser_download_url ?? ""; break; }
+	let assets = rel.assets ?? [];
+	for (let i = 0; i < length(assets); i++) {
+		if (assets[i] && assets[i].name == zip) { url = assets[i].browser_download_url ?? ""; break; }
 	}
-	if (url == "") return { error: "Release 里未找到 " + file };
+	if (url == "") return { error: "Release 中未找到 " + zip + "（架构 " + arch + "）" };
 	if (s.proxy != "" && s.proxy != null) url = s.proxy + url;
 
-	let tmp = trimStr(execOutput("mktemp /tmp/wb2api-update.XXXXXX.apk 2>/dev/null"));
-	if (tmp == "" || trimStr(execOutput(sprintf("curl -fsSL --connect-timeout 3 --max-time 60 -o %s %s 2>/dev/null && echo 1 || echo 0", shQuote(tmp), shQuote(url)))) != "1") {
-		if (tmp != "") unlink(tmp);
-		return { error: "下载失败，请检查网络或代理前缀" };
+	let dir = trimStr(execOutput("mktemp -d /tmp/wb2api-update.XXXXXX 2>/dev/null"));
+	if (dir == "") return { error: "无法创建临时更新目录" };
+	let zpath = dir + "/pkg.zip";
+	let ok = trimStr(execOutput(sprintf("curl -fsSL --connect-timeout 3 --max-time 120 -o %s %s 2>/dev/null && echo 1 || echo 0", shQuote(zpath), shQuote(url))));
+	if (ok != "1") { execOutput(sprintf("rm -rf %s", shQuote(dir))); return { error: "下载失败，请检查网络或代理前缀" }; }
+	// 解压：优先 unzip，退回 busybox unzip
+	let ex = trimStr(execOutput(sprintf("(unzip -oq %s -d %s 2>/dev/null || busybox unzip -oq %s -d %s 2>/dev/null) && echo 1 || echo 0", shQuote(zpath), shQuote(dir), shQuote(zpath), shQuote(dir))));
+	if (ex != "1") { execOutput(sprintf("rm -rf %s", shQuote(dir))); return { error: "解压失败：设备缺少 unzip 工具" }; }
+	if (trimStr(execOutput(sprintf("test -f %s/install.sh && echo 1 || echo 0", shQuote(dir)))) != "1") {
+		execOutput(sprintf("rm -rf %s", shQuote(dir)));
+		return { error: "更新包内缺少 install.sh" };
 	}
-	let out = execOutput(sprintf("apk add --allow-untrusted %s 2>&1", shQuote(tmp)));
-	unlink(tmp);
+	return { ok: true, dir: dir, message: "已下载并解压 " + zip };
+}
+
+/* 安装更新：在解压目录执行 install.sh（统一更新网关与 LuCI）。 */
+function cmdUpdateInstall(args) {
+	let dir = trimStr(args.dir);
+	if (!match(dir, /^\/tmp\/wb2api-update\.[A-Za-z0-9]+$/)) return { error: "非法的更新目录" };
+	let out = execOutput(sprintf("cd %s && sh ./install.sh 2>&1", shQuote(dir)));
 	if (out == null || trimStr(out) == "") return { error: "安装失败（无输出）" };
-	// 校验安装结果：查找 "ERROR:" 或 "error:" 字样（ucode 用 match + 正则）
-	if (match(out, /error/i)) return { error: "安装失败: " + trimStr(out) };
-	return { ok: true, message: "已安装 " + file, output: trimStr(out), need_restart: true };
+	// 只认明确错误标记（"错误：" / "ERROR:"），避免把 "警告…可能失败" 误判为失败
+	if (match(out, /错误：|ERROR:/i)) return { error: "安装失败: " + trimStr(out), output: trimStr(out) };
+	return { ok: true, message: "更新完成", output: trimStr(out), need_restart: true };
 }
 
 function cmdBootSet(args) {
@@ -577,6 +627,7 @@ const METHODS = {
 	update_config: cmdUpdateConfig,
 	update_config_save: cmdUpdateConfigSave,
 	update_check: cmdUpdateCheck,
+	update_download: cmdUpdateDownload,
 	update_install: cmdUpdateInstall
 };
 
@@ -606,7 +657,8 @@ const SIGNATURES = {
 	update_config: {},
 	update_config_save: { proxy: "String", repo: "String" },
 	update_check: {},
-	update_install: { file: "String" }
+	update_download: {},
+	update_install: { dir: "String" }
 };
 
 let argv = ARGV;
