@@ -239,20 +239,27 @@ return view.extend({
 		if (logs && logs.error) logBox.textContent = logs.error;
 		else renderLogs(logs);
 
-		// 轮询只调一个聚合方法（3s 短超时、单次网关调用），不再每 5s 打 3 个 RPC。
-		// 网关繁忙时后端返回 busy=true，前端显示提示但不阻塞；日志改为手动刷新。
+		// 后端状态来自常驻 bridge 写的本地缓存（rpcd 零网络 I/O）。
+		// 这里只做展示：缓存的新鲜度用 cache_ts 计算，stale 时提示但不卡住。
+		function applyPoll(d) {
+			if (!d || !d.status) return;
+			renderStatus(d.status);
+			if (!d.busy) renderOverview(d.overview || {});
+			var t = document.getElementById('wb2-ver');
+			if (!t) return;
+			if (d.busy) {
+				t.textContent = _('网关繁忙（正在处理外部 API 请求）');
+			} else if (d.cache && d.stale) {
+				t.textContent += ' · ' + _('状态采集延迟');
+			} else if (d.cache && d.cache_ts) {
+				var age = Math.max(0, Math.floor(Date.now() / 1000) - d.cache_ts);
+				t.textContent += ' · ' + _('数据更新于 ') + age + _(' 秒前');
+			}
+		}
 		var self = this;
+		applyPoll(poll);
 		self.pollId = poll.add(function() {
-			callDashboardPoll().then(function(d) {
-				if (!d || !d.status) return;
-				renderStatus(d.status);
-				if (d.busy) {
-					var t = document.getElementById('wb2-ver');
-					if (t) t.textContent = _('网关繁忙（正在处理外部 API 请求）');
-				} else {
-					renderOverview(d.overview || {});
-				}
-			});
+			callDashboardPoll().then(applyPoll);
 		}, 10);
 		this.onremove = function() { poll.remove(self.pollId); };
 

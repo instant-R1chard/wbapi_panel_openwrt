@@ -141,8 +141,41 @@ function enabled() {
 
 /* ------------------------- methods ------------------------- */
 
+/* 读常驻 bridge 进程写的状态缓存（原子写，本地文件，微秒级）。
+ * 这是 rpcd 获取网关状态的唯一正常通道——rpcd 单线程，绝不在这里做网络 I/O。
+ * 返回 { data, ts, stale, age } 或 null（缓存不存在）。 */
+function readStatusCache() {
+	let raw = readfile("/tmp/wb2api-status.json");
+	if (raw == null || trimStr(raw) == "") return null;
+	let c = null;
+	try { c = json(raw); } catch (e) { return null; }
+	if (!c || type(c) != "object" || c.overview == null || type(c.overview) != "object") return null;
+	let ts = c.ts != null ? int(c.ts) : 0;
+	return {
+		data: c.overview,
+		ts: ts,
+		stale: c.stale === true,
+		error: c.error ?? ""
+	};
+}
+
+/* 优先读缓存；缓存缺失（bridge 未运行）时兜底单次 3s 直连。
+ * 兜底只在 bridge 关闭时发生，正常路径 rpcd 零网络 I/O。 */
+function overviewSource() {
+	let c = readStatusCache();
+	if (c) return { data: c.data, from_cache: true, ts: c.ts, stale: c.stale, error: c.error };
+	let r = panelApi("GET", "/overview", null, 3);
+	let bad = !r || r.error || type(r) != "object";
+	return {
+		data: bad ? { error: r && r.error ? r.error : "网关繁忙" } : r,
+		from_cache: false, ts: 0, stale: false,
+		error: bad ? (r && r.error ? r.error : "网关繁忙") : ""
+	};
+}
+
 function cmdStatus() {
-	let ov = panelApi("GET", "/overview", null);
+	let src = overviewSource();
+	let ov = src.data;
 	let cfg = readConfig() ?? {};
 	return {
 		ok: true,
@@ -156,22 +189,23 @@ function cmdStatus() {
 }
 
 function cmdOverview() {
-	return panelApi("GET", "/overview", null);
+	return overviewSource().data;
 }
 
-/* 仪表盘合并轮询：一次 ubus 调用返回 status + overview。
- * 关键点：
- *  1. 只调用一次网关 /overview（原来 status 和 overview 各调一次，重复）；
- *  2. 用 3 秒短超时，网关繁忙时快速失败返回，绝不长时间阻塞单线程 rpcd；
- *  3. 网关不可达时返回带 error 的空 overview，前端据此显示"网关繁忙"而非卡死。
- * 前端 5s 轮询只调这一个方法，替代原来的 status+overview+logs 三个 RPC。 */
+/* 仪表盘合并轮询：一次 ubus 调用返回 status + overview + 缓存状态。
+ * 正常路径只读本地缓存（bridge 每 5s 更新），rpcd 零网络 I/O、永不阻塞。
+ * 只有 bridge 未运行时才兜底一次 3s 直连。 */
 function cmdDashboardPoll() {
-	let ov = panelApi("GET", "/overview", null, 3);
+	let src = overviewSource();
+	let ov = src.data;
 	let cfg = readConfig() ?? {};
 	let ok = ov && !ov.error && type(ov) == "object";
 	return {
 		ok: true,
 		busy: !ok,
+		cache: src.from_cache,
+		stale: src.stale,
+		cache_ts: src.ts,
 		status: {
 			ok: true,
 			running: isRunning(),
@@ -181,7 +215,7 @@ function cmdDashboardPoll() {
 			auth_required: ok && ov.auth_required != null ? ov.auth_required : (trimStr(cfg.api_key) != ""),
 			listen: cfg.listen || ""
 		},
-		overview: ok ? ov : { error: ov && ov.error ? ov.error : "网关繁忙" }
+		overview: ok ? ov : { error: src.error || "网关繁忙" }
 	};
 }
 

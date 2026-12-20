@@ -378,6 +378,9 @@ func main() {
 	log.Printf("wb2api webhook bridge 启动，监听 %s，配置 %s", cfg.Listen, cfgPath)
 	// 网关不为签到/旅行/保活/活跃发 webhook，这里额外轮询网关日志做转发。
 	go pollLoop()
+	// 状态采集：把对网关的 /overview 抓取放在常驻进程，rpcd 只读本地缓存，
+	// 避免单线程 rpcd 被网关繁忙时拖垮（OpenWrt 职责分离）。
+	go statusCacheLoop()
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           mux,
