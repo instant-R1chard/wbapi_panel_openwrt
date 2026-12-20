@@ -453,18 +453,25 @@ function updateSettings() {
 	return { proxy: proxy, repo: repo };
 }
 
-/* GitHub API URL —— 永远直连。ghproxy 类代理只代理 github.com 的下载，
- * 不代理 api.github.com（返回 "Invalid input" 403 非 JSON），所以 API 请求不走代理。 */
-function ghAPIURL(apiPath) {
+/* 最新 Release tag —— 走 github.com/releases/latest 的 302 Location（可走代理）。
+ * 不用 api.github.com：国内常超时（XHR timeout），且 ghproxy 不支持 API（403 Invalid input）。
+ * 关键：curl 不能 -L 跟随重定向（ghproxy 把 Location 改成相对路径会死循环），
+ * 用 -D - 输出响应头、-o /dev/null 丢弃 body，从 Location 提取 releases/tag/<tag>。 */
+function latestTag(proxy) {
 	let s = updateSettings();
-	return "https://api.github.com/repos/" + s.repo + apiPath;
+	let url = "https://github.com/" + s.repo + "/releases/latest";
+	if (proxy != "" && proxy != null) url = proxy + url;
+	let hdr = execOutput(sprintf("curl -sS -D - -o /dev/null --connect-timeout 3 --max-time 15 %s 2>/dev/null | grep -i '^location:'", shQuote(url)));
+	let m = match(hdr, /releases\/tag\/([A-Za-z0-9_.-]+)/);
+	return m ? m[1] : "";
 }
 
-/* 下载类 URL：有代理前缀时前置它（仅用于 github.com 的 release 资产下载）。 */
-function ghURL(apiPath, proxy) {
-	let raw = "https://api.github.com/repos/" + updateSettings().repo + apiPath;
-	if (proxy != "" && proxy != null) return proxy + raw;
-	return raw;
+/* Release 资产下载 URL（走 github.com，可走代理）。 */
+function assetURL(tag, file, proxy) {
+	let s = updateSettings();
+	let url = "https://github.com/" + s.repo + "/releases/download/" + tag + "/" + file;
+	if (proxy != "" && proxy != null) url = proxy + url;
+	return url;
 }
 
 /* 读本机已安装版本。
@@ -521,14 +528,17 @@ function releaseZipName(arch) {
 	return "wb2api-openwrt-25.12-" + arch + ".zip";
 }
 
-/* 读取最新 Release 元数据。 */
+/* 读取最新 Release 的 tag 与 versions.json（全部走 github.com，可走代理）。
+ * 返回 { tag, manifest, upstream }；versions.json 读不到时 manifest 为 null，
+ * 此时用 tag 去掉前导 v 作为版本号。 */
 function latestRelease(proxy) {
-	let raw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 20 %s 2>/dev/null", shQuote(ghAPIURL("/releases/latest"))));
-	if (raw == null || trimStr(raw) == "") return { error: "无法访问 GitHub API，请检查网络（API 请求不走代理）" };
-	let rel = null;
-	try { rel = json(raw); } catch (e) { return { error: "GitHub API 响应不是合法 JSON（API 直连，请检查网络/代理无关）" }; }
-	if (!rel || rel.error || !rel.tag_name) return { error: "未找到 Release（API 直连返回异常）" };
-	return { rel: rel };
+	let tag = latestTag(proxy);
+	if (tag == "") return { error: "无法读取最新 Release，请检查网络或代理前缀" };
+	let manifest = null;
+	let murl = assetURL(tag, "versions.json", proxy);
+	let mraw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 20 %s 2>/dev/null", shQuote(murl)));
+	try { manifest = json(mraw); } catch (e) {}
+	return { tag: tag, manifest: manifest };
 }
 
 /* 检查更新：读最新 Release 的 versions.json，与本机版本对比。
@@ -537,28 +547,14 @@ function cmdUpdateCheck() {
 	let s = updateSettings();
 	let r = latestRelease(s.proxy);
 	if (r.error) return r;
-	let rel = r.rel;
+	let tag = r.tag;
+	let manifest = r.manifest;
 
-	// versions.json 作为 Release asset，取其下载 URL（带代理）
-	let manifest = null;
-	let assets = rel.assets ?? [];
-	for (let i = 0; i < length(assets); i++) {
-		if (assets[i] && assets[i].name == "versions.json") {
-			let murl = assets[i].browser_download_url ?? "";
-			if (s.proxy != "" && s.proxy != null) murl = s.proxy + murl;
-			let mraw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 20 %s 2>/dev/null", shQuote(murl)));
-			try { manifest = json(mraw); } catch (e) {}
-			break;
-		}
-	}
-	let latest = manifest && manifest.version ? manifest.version : `${rel.tag_name}`;
+	// 版本号：优先 manifest.version，否则用 tag 去掉前导 v
+	let latest = manifest && manifest.version ? manifest.version : tag;
 	let upstream = manifest ? (manifest.upstream_version ?? "") : "";
 	let arch = deviceArch();
 	let zip = releaseZipName(arch);
-	let hasZip = false;
-	for (let i = 0; i < length(assets); i++) {
-		if (assets[i] && assets[i].name == zip) { hasZip = true; break; }
-	}
 	let current = installedVersion("wb2api");
 	let curLuci = installedVersion("luci-app-wb2api");
 	if (current == "") current = curLuci;
@@ -572,8 +568,8 @@ function cmdUpdateCheck() {
 		upstream: upstream,
 		arch: arch,
 		asset: zip,
-		asset_ready: hasZip,
-		release_url: rel.html_url ?? ""
+		asset_ready: true,
+		release_url: "https://github.com/" + s.repo + "/releases/tag/" + tag
 	};
 }
 
@@ -581,18 +577,11 @@ function cmdUpdateCheck() {
  * 交给 update_install 执行其中的 install.sh。 */
 function cmdUpdateDownload(args) {
 	let s = updateSettings();
-	let r = latestRelease(s.proxy);
-	if (r.error) return r;
-	let rel = r.rel;
+	let tag = latestTag(s.proxy);
+	if (tag == "") return { error: "无法读取最新 Release，请检查网络或代理前缀" };
 	let arch = deviceArch();
 	let zip = releaseZipName(arch);
-	let url = "";
-	let assets = rel.assets ?? [];
-	for (let i = 0; i < length(assets); i++) {
-		if (assets[i] && assets[i].name == zip) { url = assets[i].browser_download_url ?? ""; break; }
-	}
-	if (url == "") return { error: "Release 中未找到 " + zip + "（架构 " + arch + "）" };
-	if (s.proxy != "" && s.proxy != null) url = s.proxy + url;
+	let url = assetURL(tag, zip, s.proxy);
 
 	let dir = trimStr(execOutput("mktemp -d /tmp/wb2api-update.XXXXXX 2>/dev/null"));
 	if (dir == "") return { error: "无法创建临时更新目录" };
