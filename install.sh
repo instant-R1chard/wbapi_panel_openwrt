@@ -59,5 +59,13 @@ else
 	exit 1
 fi
 
+# ---------- 4. 重载 rpcd ACL ----------
+# rpcd 启动时缓存 acl.d/*.json；安装/升级 luci 包新增的 ACL 方法
+# （如 update_download）不会自动生效，必须重启 rpcd，否则面板调用报 Access denied。
+if [ -x /etc/init.d/rpcd ]; then
+	log "重启 rpcd 以加载新的 ACL ..."
+	/etc/init.d/rpcd restart >/dev/null 2>&1 || true
+fi
+
 log "完成。Web 面板: http://<路由器地址>:7863/panel/"
 log "如需开机自启: /etc/init.d/wb2api enable && /etc/init.d/wb2api start"
