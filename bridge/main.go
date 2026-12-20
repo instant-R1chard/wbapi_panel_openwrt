@@ -333,25 +333,30 @@ func bridgeHandler(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("skipped"))
 		return
 	}
-	switch strings.ToLower(c.Type) {
-	case "wxpusher", "":
-		if err := sendWxpusher(c, p); err != nil {
-			log.Printf("wxpusher 推送失败: %v", err)
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-	case "raw":
-		if err := sendRaw(c, raw); err != nil {
-			log.Printf("raw 转发失败: %v", err)
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-	default:
-		http.Error(w, "unsupported bridge type", http.StatusBadRequest)
-		return
-	}
+	// 立即 ACK，避免网关 alerting 的 5s 超时（context deadline exceeded）。
+	// 实际推送放后台 goroutine：wxpusher 慢/不通只影响后台，不阻塞网关。
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte("ok"))
+	_, _ = w.Write([]byte("accepted"))
+
+	go func(c Config, p Payload, raw []byte) {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("推送 goroutine panic: %v", r)
+			}
+		}()
+		switch strings.ToLower(c.Type) {
+		case "wxpusher", "":
+			if err := sendWxpusher(c, p); err != nil {
+				log.Printf("wxpusher 推送失败: %v", err)
+			}
+		case "raw":
+			if err := sendRaw(c, raw); err != nil {
+				log.Printf("raw 转发失败: %v", err)
+			}
+		default:
+			log.Printf("不支持的桥接类型: %s", c.Type)
+		}
+	}(c, p, raw)
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
