@@ -548,7 +548,7 @@ function latestRelease(proxy) {
 	updLog("检查更新: 读取 versions.json, URL=" + murl);
 	let mraw = execOutput(sprintf("curl -sSL --connect-timeout 3 --max-time 8 %s 2>/dev/null", shQuote(murl)));
 	try { manifest = json(mraw); } catch (e) {}
-	if (manifest) updLog("检查更新: versions.json 解析成功, version=" + (manifest.version ?? "?"));
+	if (manifest) updLog("检查更新: versions.json 解析成功(tag 为准), manifest.version=" + (manifest.version ?? "?"));
 	else updLog("检查更新: versions.json 读取失败（将用 tag 作版本号）");
 	return { tag: tag, manifest: manifest };
 }
@@ -562,8 +562,10 @@ function cmdUpdateCheck() {
 	let tag = r.tag;
 	let manifest = r.manifest;
 
-	// 版本号：优先 manifest.version，否则用 tag 去掉前导 v
-	let latest = manifest && manifest.version ? manifest.version : tag;
+	// 版本号以 tag 为准（来自 releases/latest 的 302，最权威），
+	// manifest.version 仅作兜底——历史 release 的 versions.json 可能写错版本。
+	let vm = match(tag, /^v(.+)$/);
+	let latest = vm ? vm[1] : tag;
 	let upstream = manifest ? (manifest.upstream_version ?? "") : "";
 	let arch = deviceArch();
 	let zip = releaseZipName(arch);

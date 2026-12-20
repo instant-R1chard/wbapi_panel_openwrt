@@ -244,6 +244,9 @@ jobs:
           [ -n "$V" ] || V="1.0.0-r1"
           echo "release version: $V"
           echo "BUILD_VERSION=$V" >> "$GITHUB_ENV"
+          # GITHUB_ENV 写入的变量要到下一个 step 才生效；同 step 的 python 读不到，
+          # 必须 export 到当前 shell，否则 manifest 的 version 会回退成 1.0.0-r1。
+          export BUILD_VERSION="$V"
           rm -rf release && mkdir -p release
           # 与 action artifacts 一样：每个架构单独打一个 zip（install.sh 在包根，便于直接 sh install.sh）
           python3 - <<'PY'

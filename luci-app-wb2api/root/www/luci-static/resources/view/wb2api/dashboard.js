@@ -556,7 +556,7 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 			uInfo = d;
 			uVerBox.innerHTML = '';
 			uVerBox.appendChild(E('div', {}, [
-				_('当前版本：') + (d.current || '—') + _(' · 最新：') + (d.version || '—') + ' ' +
+				_('当前版本：') + (d.current || '—') + _(' · 最新：') + (d.version || '—') + ' ',
 				E('span', { 'class': d.has_update ? 'up' : 'wb2-sub' }, [ d.has_update ? _('[可更新]') : _('[最新]') ])
 			]));
 			if (d.upstream) uVerBox.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('上游二进制版本：') + d.upstream ]));
