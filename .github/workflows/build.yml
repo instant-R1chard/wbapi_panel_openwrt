@@ -8,13 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       upstream_ref:
-        description: '上游网关二进制的 release tag 或 commit SHA（查看最新 tag：https://github.com/misakano7545/workbuddy2api-panel/releases）'
+        description: '上游网关二进制的 release tag（查看最新 tag：https://github.com/misakano7545/workbuddy2api-panel/releases）'
         required: false
-        default: 'v2026.12.16.1225'
-      upstream_run_id:
-        description: '可选：上游 Actions binaries 的 run ID（如 52067286106）；填了直接从 Actions 产物取二进制，绕过尚未发布的 Release'
-        required: false
-        default: ''
+        default: 'v2026.12.27.2326'
       release_version:
         description: '发布版本号，如 1.0.0-r2；留空则沿用上次手动触发的版本号（见运行日志）'
         required: false
@@ -30,8 +26,7 @@ permissions:
 
 env:
   UPSTREAM_REPO: misakano7545/workbuddy2api-panel
-  UPSTREAM_REF: ${{ github.event.inputs.upstream_ref || 'v2026.12.16.1225' }}
-  UPSTREAM_RUN_ID: ${{ github.event.inputs.upstream_run_id || '' }}
+  UPSTREAM_REF: ${{ github.event.inputs.upstream_ref || 'v2026.12.27.2326' }}
 
 jobs:
   build:
@@ -113,77 +108,45 @@ jobs:
 
       # 从上游 release 取静态二进制，校验 sha256 + ELF 架构 + 静态链接，
       # 放到 wb2api-openwrt/files/usr/bin/wb2api 供 SDK 的 Makefile install 段使用。
-      - name: Fetch and verify upstream binary (Release / Actions artifact)
+      - name: Fetch and verify upstream release binary
         env:
           RELEASE_SUFFIX: ${{ matrix.release_suffix }}
           ELF_MACHINE: ${{ matrix.elf_machine }}
-          UPSTREAM_RUN_ID: ${{ env.UPSTREAM_RUN_ID }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p wb2api-openwrt/files/usr/bin upstream-bin
           python3 - <<'PY'
-          import hashlib, json, os, re, struct, sys, urllib.request, zipfile
+          import hashlib, json, os, struct, sys, urllib.request, zipfile
 
           repo   = os.environ["UPSTREAM_REPO"]
-          ref    = os.environ["UPSTREAM_REF"]
-          run_id = os.environ.get("UPSTREAM_RUN_ID", "").strip()
+          tag    = os.environ["UPSTREAM_REF"]
           suffix = os.environ["RELEASE_SUFFIX"]
           machine_expected = int(os.environ["ELF_MACHINE"])
-          token  = os.environ["GH_TOKEN"]
-          headers = {
+
+          url = f"https://api.github.com/repos/{repo}/releases/tags/{tag}"
+          req = urllib.request.Request(url, headers={
               "Accept": "application/vnd.github+json",
               "User-Agent": "wb2api-openwrt-ci",
-              "Authorization": f"Bearer {token}"
-          }
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}"
+          })
+          with urllib.request.urlopen(req, timeout=60) as r:
+              rel = json.load(r)
 
-          # GitHub Actions 产物下载地址会 302 到 Azure blob，跨主机需去掉 Authorization
-          class NoAuthRedirect(urllib.request.HTTPRedirectHandler):
-              def redirect_request(self, req, fp, code, msg, hdrs, newurl):
-                  r = super().redirect_request(req, fp, code, msg, hdrs, newurl)
-                  if r and "github.com" not in newurl:
-                      r.headers.pop("Authorization", None)
-                  return r
-          opener = urllib.request.build_opener(NoAuthRedirect)
+          ver = tag.lstrip("v")
+          name = f"wb2api-panel-{ver}-{suffix}.zip"
+          asset = next((a for a in rel["assets"] if a["name"] == name), None)
+          if not asset:
+              print("available assets:", [a["name"] for a in rel["assets"]], file=sys.stderr)
+              sys.exit(f"asset not found: {name}")
 
-          def api_get(url, timeout=180):
-              return opener.open(urllib.request.Request(url, headers=headers), timeout=timeout).read()
-
-          # 优先显式 run_id；否则若 upstream_ref 是 40 位 commit SHA，自动找该 SHA 最近成功的 binaries run
-          if not run_id and re.fullmatch(r"[0-9a-f]{40}", ref):
-              runs = json.loads(api_get(f"https://api.github.com/repos/{repo}/actions/runs?head_sha={ref}&status=success&per_page=20"))
-              hit = next((x for x in runs["workflow_runs"] if x["name"] == "binaries"), None)
-              if not hit:
-                  sys.exit(f"no successful binaries workflow run for commit {ref}")
-              run_id = str(hit["id"])
-              print(f"auto-detected upstream Actions run {run_id} for {ref}")
-
-          if run_id:
-              arts = json.loads(api_get(f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"))
-              art = next((a for a in arts["artifacts"] if a["name"].endswith("-" + suffix) and not a["expired"]), None)
-              if not art:
-                  print("available artifacts:", [a["name"] for a in arts["artifacts"]], file=sys.stderr)
-                  sys.exit(f"artifact not found for {suffix} in run {run_id}")
-              name = art["name"] + ".zip"
-              print(f"downloading upstream Actions artifact: {art['name']} (run {run_id})")
-              data = api_get(art["archive_download_url"], timeout=300)
-              print("artifact sha256:", hashlib.sha256(data).hexdigest())
-          else:
-              url = f"https://api.github.com/repos/{repo}/releases/tags/{ref}"
-              rel = json.loads(api_get(url))
-              ver = ref.lstrip("v")
-              name = f"wb2api-panel-{ver}-{suffix}.zip"
-              asset = next((a for a in rel["assets"] if a["name"] == name), None)
-              if not asset:
-                  print("available assets:", [a["name"] for a in rel["assets"]], file=sys.stderr)
-                  sys.exit(f"asset not found: {name}")
-              expected_sha = asset["digest"].split(":", 1)[1]
-              print(f"downloading {asset['browser_download_url']}")
-              data = api_get(asset["browser_download_url"], timeout=300)
-              got_sha = hashlib.sha256(data).hexdigest()
-              if got_sha != expected_sha:
-                  sys.exit(f"sha256 mismatch: expected {expected_sha}, got {got_sha}")
-              print("sha256 OK:", got_sha)
+          expected_sha = asset["digest"].split(":", 1)[1]
+          print(f"downloading {asset['browser_download_url']}")
+          data = urllib.request.urlopen(asset["browser_download_url"], timeout=300).read()
+          got_sha = hashlib.sha256(data).hexdigest()
+          if got_sha != expected_sha:
+              sys.exit(f"sha256 mismatch: expected {expected_sha}, got {got_sha}")
+          print("sha256 OK:", got_sha)
 
           zpath = os.path.join("upstream-bin", name)
           with open(zpath, "wb") as f:
@@ -193,7 +156,7 @@ jobs:
               members = [m for m in z.namelist() if m == "wb2api" or m.endswith("/wb2api")]
               if not members:
                   print("zip contents:", z.namelist(), file=sys.stderr)
-                  sys.exit("wb2api not found in upstream zip")
+                  sys.exit("wb2api not found in release zip")
               payload = z.read(members[0])
               print("extracted:", members[0], len(payload), "bytes")
 
@@ -211,10 +174,6 @@ jobs:
           if 2 in ptypes or 3 in ptypes:
               sys.exit("binary is dynamically linked; OpenWrt target is musl-only")
           print(f"ELF machine={machine}, static link OK")
-
-          if run_id and b"device_token_sdk_dir" not in payload:
-              sys.exit("Actions artifact lacks device_token_sdk_dir; wrong upstream build?")
-          print("device_token support verified")
 
           out = "wb2api-openwrt/files/usr/bin/wb2api"
           with open(out, "wb") as f:
@@ -272,19 +231,6 @@ jobs:
         with:
           path: artifacts
 
-      - name: Set up Go for device_helper
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.21'
-
-      - name: Compile Windows device_helper
-        run: |
-          set -euo pipefail
-          cd device-helper
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o device_helper.exe .
-          cd ..
-          ls -lh device-helper/device_helper.exe
-
       - name: Build release packages + manifest
         env:
           UPSTREAM_REF: ${{ env.UPSTREAM_REF }}
@@ -324,13 +270,7 @@ jobs:
                       base = os.path.basename(rel)
                       arcname = base if rel.startswith("dist-fast" + os.sep) else rel
                       z.write(f, arcname)
-                  for extra in ("device-helper/device_helper.exe", "device-helper/device_helper.bat"):
-                      if os.path.exists(extra):
-                          z.write(extra, os.path.basename(extra))
               print("packaged", zpath, "with", len(files), "files")
-          if os.path.exists("device-helper/device_helper.exe"):
-              import shutil
-              shutil.copy2("device-helper/device_helper.exe", "release/device_helper.exe")
           PY
           # 生成版本清单：assets 现在列出每个架构的 zip 包
           python3 - <<'PY'
@@ -375,7 +315,6 @@ jobs:
           - **LuCI 面板**：服务状态 / 积分概览 / 设置（在线更新、Webhook 人话化推送、明暗适配）
           - **Webhook 桥接器**：网关日志精准转发到 wxpusher，网关侧 5s 超时不再触发
           - **CA 证书**：离线回退用（ca-certificates / ca-bundle）
-          - **device_helper.exe（Windows）**：自动识别已安装的官方 WorkBuddy 与 \`native/turing-sdk\`，生成真 \`v3:\` X-Device-Token 并写出 \`device-token.txt\`，供 LuCI「设置 → 设备令牌」上传；支持 \`--install-task\` 每 3 分钟自动刷新、\`--push\` 直接推送网关
 
           ### 支持架构
           - x86_64
@@ -387,13 +326,6 @@ jobs:
           unzip wb2api-openwrt-25.12-<架构>.zip -d wb2api && cd wb2api && sh install.sh
           \`\`\`
           安装后访问面板 \`http://<路由器地址>:7863/panel/\`。也可以在 LuCI 面板「设置 → 在线更新」里一键更新。
-
-          ### device_helper 使用方法（CN 账号 401 必备）
-          1. 在装有官方 WorkBuddy 桌面端的 Windows 电脑上解压 zip，双击 \`device_helper.exe\`（会弹窗显示结果；\`device_helper.bat\` 额外保留控制台输出）。
-          2. 程序自动读取 WorkBuddy 的 \`product.json\` 与 \`native/turing-sdk\`，生成 \`device-token.txt\`（不打包、不分发官方 SDK）。
-          3. 打开 LuCI「设置 → 设备令牌」，上传 \`device-token.txt\`，点「校验活性」确认 \`[活性通过]\`。
-          4. 对失效的 CN 账号重新 OAuth 登录一次（旧会话补令牌不会恢复）。
-          5. 长期无人值守刷新（推荐）：命令行运行 \`device_helper.exe --install-task --push http://10.0.0.1:7863 --api-key <面板 api_key>\`，每 3 分钟自动刷新并推送到网关内存，无需再手动上传；\`--remove-task\` 卸载计划任务。Windows 只需开机并已安装官方 WorkBuddy，**不需要打开 WorkBuddy 界面**。若只用 \`--install-task\` 而不带 \`--push\`，则只刷新本机 \`device-token.txt\`，仍需手动到 LuCI 上传。
 
           ### 文件
           \`\`\`
