@@ -12,10 +12,14 @@
 					"config_full",
 					"bridge_config",
 					"update_config",
-					"update_check"
+					"update_check",
+					"device_token_status",
+					"device_token_check"
 				]
 			},
-			"uci": [ "wb2api" ]
+			"uci": [
+				"wb2api"
+			]
 		},
 		"write": {
 			"ubus": {
@@ -32,7 +36,9 @@
 					"boot_set",
 					"update_config_save",
 					"update_download",
-					"update_install"
+					"update_install",
+					"device_token_set",
+					"device_token_clear"
 				]
 			}
 		}

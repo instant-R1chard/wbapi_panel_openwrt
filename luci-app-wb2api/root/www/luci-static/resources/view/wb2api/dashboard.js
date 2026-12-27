@@ -28,6 +28,10 @@ var callUpdateConfigSave = rpc.declare({
 });
 var callUpdateCheck = rpc.declare({ object: 'luci.wb2api', method: 'update_check' });
 var callUpdateDownload = rpc.declare({ object: 'luci.wb2api', method: 'update_download' });
+var callDeviceTokenStatus = rpc.declare({ object: 'luci.wb2api', method: 'device_token_status' });
+var callDeviceTokenSet = rpc.declare({ object: 'luci.wb2api', method: 'device_token_set', params: ['content'] });
+var callDeviceTokenClear = rpc.declare({ object: 'luci.wb2api', method: 'device_token_clear' });
+var callDeviceTokenCheck = rpc.declare({ object: 'luci.wb2api', method: 'device_token_check' });
 var callUpdateInstall = rpc.declare({ object: 'luci.wb2api', method: 'update_install', params: ['dir'] });
 
 var fmt = function(v) {
@@ -526,6 +530,76 @@ function buildSettings(host, cfg, err, status, bridge, bridgeErr) {
 	host.appendChild(E('div', { 'class': 'wb2-actions-right' }, [ bSave, bSvc, bState ]));
 	if (err) host.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('网关配置读取失败：') + err ]));
 	if (bridgeErr) host.appendChild(E('div', { 'class': 'wb2-sub' }, [ _('桥接配置读取失败：') + bridgeErr ]));
+
+	/* ---------- 设备令牌（X-Device-Token） ---------- */
+	host.appendChild(E('div', { 'class': 'wb2-sep' }, [ _('设备令牌（X-Device-Token）') ]));
+	var dtStatus = E('div', { 'class': 'wb2-sub' }, [ _('状态读取中…') ]);
+	var dtMsg = E('div', { 'class': 'wb2-sub' });
+	var dtFile = E('input', { 'type': 'file', 'accept': '.txt,text/plain' });
+	var dtText = E('textarea', { 'class': 'cbi-input-textarea',
+		'placeholder': _('粘贴 v3: 开头的令牌文本（等同上传 device-token.txt）'),
+		'style': 'width:100%;height:60px;margin-top:8px;font-family:monospace' });
+	function renderDtStatus(d) {
+		if (!d || d.error) { dtStatus.textContent = (d && d.error) || _('读取失败'); return; }
+		var g = d.gateway || {};
+		var f = d.file || {};
+		dtStatus.textContent = (d.active ? _('[活性通过] ') : _('[未就绪] ')) + (d.reason || '') +
+			' | ' + _('来源') + ': ' + (g.source || 'none') + ' (' + (g.mode || '-') + ')' +
+			' | ' + _('长度') + ': ' + (g.token_len || 0) +
+			' | ' + _('前缀') + ': ' + (g.token_prefix || '-') +
+			(f.exists ? ' | ' + _('文件') + ': ' + f.len + 'B' : '');
+		dtStatus.style.color = d.active ? 'var(--success-color-high)' : 'var(--error-color-high)';
+	}
+	var dtUpload = E('button', { 'class': 'btn cbi-button-apply' }, [ _('上传并启用') ]);
+	dtUpload.onclick = function() {
+		var f = dtFile.files && dtFile.files[0];
+		if (!f) { dtMsg.textContent = _('请先选择 device-token.txt'); return; }
+		var rd = new FileReader();
+		rd.onload = function() {
+			dtMsg.textContent = _('上传并应用…');
+			callDeviceTokenSet(String(rd.result || '')).then(function(d) {
+				dtMsg.textContent = (d && d.error) || _('已启用');
+				if (d && !d.error) renderDtStatus(d);
+			});
+		};
+		rd.onerror = function() { dtMsg.textContent = _('读取文件失败'); };
+		rd.readAsText(f);
+	};
+	var dtPaste = E('button', { 'class': 'btn' }, [ _('保存粘贴的令牌') ]);
+	dtPaste.onclick = function() {
+		var t = dtText.value.trim();
+		if (!t) { dtMsg.textContent = _('请先粘贴令牌'); return; }
+		dtMsg.textContent = _('保存并应用…');
+		callDeviceTokenSet(t).then(function(d) {
+			dtMsg.textContent = (d && d.error) || _('已保存并生效');
+			if (d && !d.error) { renderDtStatus(d); dtText.value = ''; }
+		});
+	};
+	var dtCheck = E('button', { 'class': 'btn' }, [ _('校验活性') ]);
+	dtCheck.onclick = function() {
+		dtMsg.textContent = _('校验中…');
+		callDeviceTokenCheck().then(function(d) {
+			renderDtStatus(d);
+			dtMsg.textContent = (d && d.reason) || _('校验完成');
+		});
+	};
+	var dtClear = E('button', { 'class': 'btn cbi-button-remove' }, [ _('清除令牌') ]);
+	dtClear.onclick = function() {
+		callDeviceTokenClear().then(function(d) {
+			dtMsg.textContent = (d && d.error) || _('已清除');
+			if (d && !d.error) renderDtStatus(d);
+		});
+	};
+	host.appendChild(E('div', { 'class': 'wb2-hint', 'style': 'margin:0 0 8px 0' }, [
+		_('CN 账号 401 需要官方 WorkBuddy 桌面端 SDK 生成的 v3: 令牌：在 Windows 用 generate.cjs 生成 device-token.txt 后上传，保存即热生效；上传后需对失效 CN 号重新 OAuth 登录。')
+	]));
+	host.appendChild(dtFile);
+	host.appendChild(E('div', { 'class': 'wb2-actions-right', 'style': 'margin-top:8px' }, [ dtUpload, dtCheck, dtClear ]));
+	host.appendChild(dtText);
+	host.appendChild(E('div', { 'class': 'wb2-actions-right' }, [ dtPaste ]));
+	host.appendChild(dtStatus);
+	host.appendChild(dtMsg);
+	callDeviceTokenStatus().then(renderDtStatus);
 
 	/* ---------- 更新渠道 ---------- */
 	host.appendChild(E('div', { 'class': 'wb2-sep' }, [ _('在线更新') ]));
