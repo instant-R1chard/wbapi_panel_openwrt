@@ -272,6 +272,18 @@ jobs:
         with:
           path: artifacts
 
+      - name: Set up Go for device_helper
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Compile Windows device_helper
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" \
+            -o device-helper/device_helper.exe ./device-helper
+          ls -lh device-helper/device_helper.exe
+
       - name: Build release packages + manifest
         env:
           UPSTREAM_REF: ${{ env.UPSTREAM_REF }}
@@ -311,7 +323,13 @@ jobs:
                       base = os.path.basename(rel)
                       arcname = base if rel.startswith("dist-fast" + os.sep) else rel
                       z.write(f, arcname)
+                  for extra in ("device-helper/device_helper.exe", "device-helper/device_helper.bat"):
+                      if os.path.exists(extra):
+                          z.write(extra, os.path.basename(extra))
               print("packaged", zpath, "with", len(files), "files")
+          if os.path.exists("device-helper/device_helper.exe"):
+              import shutil
+              shutil.copy2("device-helper/device_helper.exe", "release/device_helper.exe")
           PY
           # 生成版本清单：assets 现在列出每个架构的 zip 包
           python3 - <<'PY'
@@ -356,6 +374,7 @@ jobs:
           - **LuCI 面板**：服务状态 / 积分概览 / 设置（在线更新、Webhook 人话化推送、明暗适配）
           - **Webhook 桥接器**：网关日志精准转发到 wxpusher，网关侧 5s 超时不再触发
           - **CA 证书**：离线回退用（ca-certificates / ca-bundle）
+          - **device_helper.exe（Windows）**：自动识别已安装的官方 WorkBuddy 与 \`native/turing-sdk\`，生成真 \`v3:\` X-Device-Token 并写出 \`device-token.txt\`，供 LuCI「设置 → 设备令牌」上传；支持 \`--install-task\` 每 3 分钟自动刷新、\`--push\` 直接推送网关
 
           ### 支持架构
           - x86_64
@@ -367,6 +386,13 @@ jobs:
           unzip wb2api-openwrt-25.12-<架构>.zip -d wb2api && cd wb2api && sh install.sh
           \`\`\`
           安装后访问面板 \`http://<路由器地址>:7863/panel/\`。也可以在 LuCI 面板「设置 → 在线更新」里一键更新。
+
+          ### device_helper 使用方法（CN 账号 401 必备）
+          1. 在装有官方 WorkBuddy 桌面端的 Windows 电脑上解压 zip，双击 \`device_helper.bat\`（或命令行运行 \`device_helper.exe\`）。
+          2. 程序自动读取 WorkBuddy 的 \`product.json\` 与 \`native/turing-sdk\`，生成 \`device-token.txt\`（不打包、不分发官方 SDK）。
+          3. 打开 LuCI「设置 → 设备令牌」，上传 \`device-token.txt\`，点「校验活性」确认 \`[活性通过]\`。
+          4. 对失效的 CN 账号重新 OAuth 登录一次（旧会话补令牌不会恢复）。
+          5. 需要长期自动刷新：运行 \`device_helper.exe --install-task\`（每 3 分钟生成并覆盖 \`device-token.txt\`）；\`--remove-task\` 卸载。也可 \`device_helper.exe --push http://10.0.0.1:7863 --api-key <面板 api_key>\` 直接推送网关。
 
           ### 文件
           \`\`\`
