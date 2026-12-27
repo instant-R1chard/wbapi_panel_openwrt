@@ -17,7 +17,6 @@ import { cursor } from "uci";
 const CONFIG_FILE = "/etc/wb2api/config.json";
 const TEMPLATE = "/usr/share/wb2api/config.example.json";
 const INIT = "/etc/init.d/wb2api";
-const DEVICE_TOKEN_FILE = "/etc/wb2api/device_token.txt";
 
 function shQuote(s) {
 	return "'" + replace(`${s == null ? "" : s}`, /'/g, "'\\''") + "'";
@@ -400,101 +399,6 @@ function cmdConfigSaveFull(args) {
 	return { ok: true, message: "配置已保存并热生效" };
 }
 
-/* ---------------- device token (X-Device-Token) ---------------- */
-function validDeviceToken(tok) {
-	if (!tok || type(tok) != "string") return false;
-	let t = trimStr(tok);
-	if (len(t) < 100 || len(t) > 4096) return false;
-	if (!match(t, /^v3:[\x21-\x7e]+$/)) return false;
-	return true;
-}
-
-function deviceTokenFileInfo() {
-	let raw = readfile(DEVICE_TOKEN_FILE);
-	if (raw == null || raw == "") return { exists: false, path: DEVICE_TOKEN_FILE };
-	let t = trimStr(raw);
-	let mt = trimStr(execOutput(sprintf("date -r %s +%s 2>/dev/null", shQuote(DEVICE_TOKEN_FILE), shQuote("%Y-%m-%dT%H:%M:%SZ"))));
-	return {
-		exists: true, path: DEVICE_TOKEN_FILE, len: len(t),
-		prefix: len(t) > 4 ? substr(t, 0, 4) + "…" : "…",
-		valid: validDeviceToken(t), updated_at: mt
-	};
-}
-
-function deviceTokenActive(st) {
-	if (!st || st.ready !== true) return { active: false, reason: "网关未就绪（未配置或文件无效）" };
-	if (st.stale === true) return { active: false, reason: "令牌已过期或文件过旧，请重新上传" };
-	if ((st.token_len || 0) < 100) return { active: false, reason: "令牌长度异常" };
-	if (st.token_prefix && !match(st.token_prefix, /^v3:/)) return { active: false, reason: "令牌格式非 v3:" };
-	if (st.expires_at) {
-		let now = int(trimStr(execOutput("date +%s")));
-		let exp = int(trimStr(execOutput(sprintf("date -d %s +%s 2>/dev/null", shQuote(st.expires_at), shQuote("%s")))));
-		if (exp > 0 && exp < now) return { active: false, reason: "推送令牌已过 TTL" };
-	}
-	return { active: true, reason: "网关侧令牌就绪且未过期" };
-}
-
-function cmdDeviceTokenStatus() {
-	let gw = panelApi("GET", "/device_token", null, 5);
-	let act = deviceTokenActive(gw);
-	return {
-		ok: true, active: act.active, reason: act.reason,
-		gateway: gw && !gw.error ? gw : null,
-		gateway_error: gw && gw.error ? gw.error : null,
-		file: deviceTokenFileInfo()
-	};
-}
-
-function cmdDeviceTokenSet(args) {
-	let tok = args && args.content != null ? trimStr(args.content) : "";
-	if (!validDeviceToken(tok))
-		return { error: "令牌无效：须为 v3: 开头、100–4096 字节的单行可见 ASCII（请上传 generate.cjs 生成的 device-token.txt）" };
-
-	let tmp = trimStr(execOutput("mktemp /tmp/wb2api_dt.XXXXXX 2>/dev/null"));
-	if (tmp == "" || writefile(tmp, tok + "\n") <= 0)
-		return { error: "无法写入临时文件" };
-	execOutput(sprintf("chmod 600 %s && mv -f %s %s 2>/dev/null && echo 1 || echo 0",
-		shQuote(tmp), shQuote(tmp), shQuote(DEVICE_TOKEN_FILE)));
-	if (trimStr(execOutput(sprintf("test -f %s && echo 1 || echo 0", shQuote(DEVICE_TOKEN_FILE)))) != "1")
-		return { error: "无法保存令牌文件到 " + DEVICE_TOKEN_FILE };
-
-	// 写入网关配置并热生效（不重启）
-	let cur = panelConfig();
-	if (!cur || cur.error || type(cur) != "object") return { error: "读取网关配置失败" };
-	let up = cur.upstream ?? {};
-	up.device_token_file = DEVICE_TOKEN_FILE;
-	cur.upstream = up;
-	let r = panelApi("POST", "/config", sprintf("%J", cur), 8);
-	if (r && r.error) return { error: "网关配置保存失败: " + r.error };
-	panelApi("POST", "/device_token/refresh", null, 5);
-	return cmdDeviceTokenStatus();
-}
-
-function cmdDeviceTokenClear() {
-	execOutput(sprintf("rm -f %s", shQuote(DEVICE_TOKEN_FILE)));
-	let cur = panelConfig();
-	if (cur && !cur.error && type(cur) == "object") {
-		let up = cur.upstream ?? {};
-		up.device_token_file = "";
-		cur.upstream = up;
-		panelApi("POST", "/config", sprintf("%J", cur), 8);
-	}
-	panelApi("POST", "/device_token/refresh", null, 5);
-	return cmdDeviceTokenStatus();
-}
-
-function cmdDeviceTokenCheck() {
-	let r = panelApi("POST", "/device_token/refresh", null, 5);
-	if (r && r.error) return { ok: false, active: false, reason: r.error };
-	let st = panelApi("GET", "/device_token", null, 5);
-	if (st && st.error) return { ok: false, active: false, reason: st.error };
-	let act = deviceTokenActive(st);
-	return {
-		ok: true, active: act.active, reason: act.reason,
-		gateway: st, file: deviceTokenFileInfo()
-	};
-}
-
 /* ---------------- webhook bridge ---------------- */
 const BRIDGE_INIT = "/etc/init.d/wb2api-bridge";
 
@@ -799,10 +703,6 @@ const METHODS = {
 	config_save: cmdConfigSave,
 	config_full: cmdConfigFull,
 	config_save_full: cmdConfigSaveFull,
-	device_token_status: cmdDeviceTokenStatus,
-	device_token_set: cmdDeviceTokenSet,
-	device_token_clear: cmdDeviceTokenClear,
-	device_token_check: cmdDeviceTokenCheck,
 	bridge_config: cmdBridgeConfig,
 	bridge_save: cmdBridgeSave,
 	bridge_service: cmdBridgeService,
@@ -834,10 +734,6 @@ const SIGNATURES = {
 		keepalive_refresh_window: "String",
 		alerting_enabled: "String", webhook_url: "String"
 	},
-	device_token_status: {},
-	device_token_set: { content: "String" },
-	device_token_clear: {},
-	device_token_check: {},
 	bridge_config: {},
 	bridge_save: { type: "String", app_token: "String", uids: "String", topic_ids: "String", target_url: "String", listen: "String", content_type: "String", notify_types: "String" },
 	bridge_service: { action: "String" },
