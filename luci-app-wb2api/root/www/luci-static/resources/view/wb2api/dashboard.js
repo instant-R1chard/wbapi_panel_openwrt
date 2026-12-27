@@ -148,9 +148,9 @@ return view.extend({
 	},
 
 	render: function(data) {
-		var poll = data[0] || {};
-		var status = poll.status || {};
-		var overview = poll.overview || {};
+		var pollData = data[0] || {};
+		var status = pollData.status || {};
+		var overview = pollData.overview || {};
 		var logs = data[1] || {};
 		var cfgData = data[2] || {};
 		var bridge = data[3] || {};
@@ -257,7 +257,7 @@ return view.extend({
 			}
 		}
 		var self = this;
-		applyPoll(poll);
+		applyPoll(pollData);
 		self.pollId = poll.add(function() {
 			callDashboardPoll().then(applyPoll);
 		}, 10);
