@@ -12,7 +12,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+	"unsafe"
 )
 
 /*
@@ -258,6 +260,26 @@ func pushToken(base, apiKey, tok string) error {
 	return nil
 }
 
+func messageBox(title, text string) {
+	user32 := syscall.NewLazyDLL("user32.dll")
+	mb := user32.NewProc("MessageBoxW")
+	t, err1 := syscall.UTF16PtrFromString(title)
+	b, err2 := syscall.UTF16PtrFromString(text)
+	if err1 != nil || err2 != nil {
+		return
+	}
+	mb.Call(0, uintptr(unsafe.Pointer(b)), uintptr(unsafe.Pointer(t)), 0x40)
+}
+
+func fail(quiet bool, format string, args ...interface{}) {
+	msg := fmt.Sprintf(format, args...)
+	fmt.Fprintln(os.Stderr, msg)
+	if !quiet {
+		messageBox("wb2api device_helper - 错误", msg)
+	}
+	os.Exit(1)
+}
+
 func runSchtasks(args ...string) error {
 	cmd := exec.Command("schtasks", args...)
 	cmd.Stdout = os.Stdout
@@ -311,10 +333,11 @@ func main() {
 		fmt.Print(`wb2api device_helper - 生成带 X-Device-Token 的令牌文件，供 LuCI 面板上传
 
 用法:
-  device_helper.exe                       自动识别 WorkBuddy 并生成 device-token.txt
-  device_helper.exe --install-task        安装每 3 分钟自动运行的 Windows 计划任务
+  device_helper.exe                       自动识别 WorkBuddy 并生成 device-token.txt（弹窗显示结果）
+  device_helper.exe --install-task --push http://10.0.0.1:7863 --api-key <key>
+                                          安装每 3 分钟自动刷新并推送到网关的计划任务
   device_helper.exe --remove-task         卸载计划任务
-  device_helper.exe --push http://10.0.0.1:7863 --api-key <key>   生成并直接推送到网关
+  device_helper.exe --push <url> --api-key <key>   生成并直接推送到网关（无需手动上传）
   device_helper.exe --sdk <dir> --electron <exe> [--channel <id>] [--product <name>] [--version <ver>]
 
 说明:
@@ -327,17 +350,16 @@ func main() {
 
 	if removeTask {
 		if err := runSchtasks("/delete", "/tn", taskName, "/f"); err != nil {
-			fmt.Fprintln(os.Stderr, "卸载计划任务失败:", err)
-			os.Exit(1)
+			fail(false, "卸载计划任务失败: %v", err)
 		}
 		fmt.Println("已卸载计划任务", taskName)
+		messageBox("wb2api device_helper", "已卸载计划任务 "+taskName)
 		return
 	}
 
 	inst, err := detect()
 	if err != nil && (sdkDir == "" || exePath == "") {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		fail(quiet, "%v", err)
 	}
 	if err == nil {
 		if sdkDir != "" {
@@ -387,21 +409,17 @@ func main() {
 
 	tok, err := generate(inst)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		fail(quiet, "%v", err)
 	}
 	if err := writeAtomic(outPath, tok); err != nil {
-		fmt.Fprintln(os.Stderr, "写入令牌文件失败:", err)
-		os.Exit(1)
+		fail(quiet, "写入令牌文件失败: %v", err)
 	}
 	if pushURL != "" {
 		if apiKey == "" {
-			fmt.Fprintln(os.Stderr, "--push 需要 --api-key")
-			os.Exit(1)
+			fail(quiet, "--push 需要 --api-key")
 		}
 		if err := pushToken(pushURL, apiKey, tok); err != nil {
-			fmt.Fprintln(os.Stderr, "推送到网关失败:", err)
-			os.Exit(1)
+			fail(quiet, "推送到网关失败: %v", err)
 		}
 	}
 
@@ -412,12 +430,20 @@ func main() {
 			os.Exit(1)
 		}
 		tr := `"` + self + `" --quiet`
+		if pushURL != "" {
+			tr += ` --push "` + pushURL + `"`
+			if apiKey != "" {
+				tr += ` --api-key "` + apiKey + `"`
+			}
+		}
 		if err := runSchtasks("/create", "/tn", taskName, "/tr", tr, "/sc", "minute", "/mo", "3", "/f"); err != nil {
-			fmt.Fprintln(os.Stderr, "安装计划任务失败:", err)
-			os.Exit(1)
+			fail(quiet, "安装计划任务失败: %v", err)
 		}
 		if !quiet {
 			fmt.Println("已安装计划任务", taskName, "(每 3 分钟)")
+			if pushURL == "" {
+				fmt.Println("注意：未带 --push，计划任务只刷新本机 device-token.txt，不会自动同步到路由器。")
+			}
 		}
 	}
 
@@ -429,5 +455,16 @@ func main() {
 		if pushURL != "" {
 			fmt.Println("已推送到网关:", pushURL)
 		}
+		msg := fmt.Sprintf("令牌生成成功：len=%d (channel=%d, %s %s)\n文件：%s\n",
+			len(tok), inst.Channel, inst.Product, inst.Version, outPath)
+		if pushURL != "" {
+			msg += "已自动推送到网关：" + pushURL + "\n"
+		} else {
+			msg += "请在 LuCI「设置 → 设备令牌」上传该文件并点击「校验活性」，\n然后对失效 CN 号重新 OAuth 登录。\n"
+		}
+		if installTask {
+			msg += "\n已安装每 3 分钟自动运行的计划任务。"
+		}
+		messageBox("wb2api device_helper", msg)
 	}
 }

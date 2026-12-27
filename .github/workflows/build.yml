@@ -389,11 +389,11 @@ jobs:
           安装后访问面板 \`http://<路由器地址>:7863/panel/\`。也可以在 LuCI 面板「设置 → 在线更新」里一键更新。
 
           ### device_helper 使用方法（CN 账号 401 必备）
-          1. 在装有官方 WorkBuddy 桌面端的 Windows 电脑上解压 zip，双击 \`device_helper.bat\`（或命令行运行 \`device_helper.exe\`）。
+          1. 在装有官方 WorkBuddy 桌面端的 Windows 电脑上解压 zip，双击 \`device_helper.exe\`（会弹窗显示结果；\`device_helper.bat\` 额外保留控制台输出）。
           2. 程序自动读取 WorkBuddy 的 \`product.json\` 与 \`native/turing-sdk\`，生成 \`device-token.txt\`（不打包、不分发官方 SDK）。
           3. 打开 LuCI「设置 → 设备令牌」，上传 \`device-token.txt\`，点「校验活性」确认 \`[活性通过]\`。
           4. 对失效的 CN 账号重新 OAuth 登录一次（旧会话补令牌不会恢复）。
-          5. 需要长期自动刷新：运行 \`device_helper.exe --install-task\`（每 3 分钟生成并覆盖 \`device-token.txt\`）；\`--remove-task\` 卸载。也可 \`device_helper.exe --push http://10.0.0.1:7863 --api-key <面板 api_key>\` 直接推送网关。
+          5. 长期无人值守刷新（推荐）：命令行运行 \`device_helper.exe --install-task --push http://10.0.0.1:7863 --api-key <面板 api_key>\`，每 3 分钟自动刷新并推送到网关内存，无需再手动上传；\`--remove-task\` 卸载计划任务。Windows 只需开机并已安装官方 WorkBuddy，**不需要打开 WorkBuddy 界面**。若只用 \`--install-task\` 而不带 \`--push\`，则只刷新本机 \`device-token.txt\`，仍需手动到 LuCI 上传。
 
           ### 文件
           \`\`\`
