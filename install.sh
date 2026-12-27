@@ -61,6 +61,11 @@ if ls wb2api-*.apk >/dev/null 2>&1; then
 	[ -f "$BK/etc/config/wb2api" ] && cp -a "$BK/etc/config/wb2api" /etc/config/wb2api 2>/dev/null || true
 	[ -f "$BK/etc/config/wb2api-bridge" ] && cp -a "$BK/etc/config/wb2api-bridge" /etc/config/wb2api-bridge 2>/dev/null || true
 	rm -rf "$BK"
+	# 内存保护：UCI 驱动，更新后自动保留；已有自定义值则不覆盖
+	if [ -f /etc/config/wb2api ] && ! uci -q get wb2api.main.gomemlimit >/dev/null 2>&1; then
+		uci set wb2api.main.gomemlimit='64MiB'
+		uci commit wb2api
+	fi
 else
 	log "错误：未找到 wb2api-*.apk" >&2
 	exit 1
@@ -94,5 +99,6 @@ if [ -x /etc/init.d/rpcd ]; then
 	/etc/init.d/rpcd restart >/dev/null 2>&1 || true
 fi
 
+log "GOMEMLIMIT: $(uci -q get wb2api.main.gomemlimit 2>/dev/null || echo 64MiB)"
 log "完成。Web 面板: http://<路由器地址>:7863/panel/"
 log "如需开机自启: /etc/init.d/wb2api enable && /etc/init.d/wb2api start"

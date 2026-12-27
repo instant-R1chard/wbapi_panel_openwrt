@@ -3,6 +3,9 @@
 PORT=$(uci -q get wb2api.main.listen 2>/dev/null | cut -d: -f2)
 [ -n "$PORT" ] || PORT=7863
 
+uci -q get wb2api.main.gomemlimit >/dev/null 2>&1 || uci set wb2api.main.gomemlimit='64MiB'
+uci commit wb2api
+
 uci -q batch <<EOF
 delete firewall.wb2api
 set firewall.wb2api=rule

@@ -2,7 +2,6 @@
 'require view';
 'require ui';
 'require rpc';
-'require poll';
 
 var callStatus = rpc.declare({ object: 'luci.wb2api', method: 'status' });
 var callOverview = rpc.declare({ object: 'luci.wb2api', method: 'overview' });
@@ -258,10 +257,11 @@ return view.extend({
 		}
 		var self = this;
 		applyPoll(pollData);
-		self.pollId = poll.add(function() {
+		// 使用原生定时器，避免 LuCI 版本差异或变量遮蔽导致 poll.add is not a function
+		self.pollTimer = window.setInterval(function() {
 			callDashboardPoll().then(applyPoll);
-		}, 10);
-		this.onremove = function() { poll.remove(self.pollId); };
+		}, 10000);
+		this.onremove = function() { window.clearInterval(self.pollTimer); };
 
 		return view;
 	}
