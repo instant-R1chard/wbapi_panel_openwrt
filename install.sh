@@ -94,9 +94,12 @@ if [ -x /etc/init.d/wb2api-bridge ]; then
 fi
 # rpcd 启动时缓存 acl.d/*.json；新增的 ACL 方法（如 update_download）
 # 不重启 rpcd 会报 Access denied。
+# 注意：从 LuCI 在线更新时本脚本由 rpcd 自己执行，同步重启 rpcd 会杀掉当前
+# RPC 请求，浏览器端报 "XHR request timed out"（实际包已装好）。改为后台延迟
+# 重启，并把标准输入输出全部重定向，避免 rpcd 等待子进程而阻塞响应。
 if [ -x /etc/init.d/rpcd ]; then
-	log "重启 rpcd 以加载新的 ACL ..."
-	/etc/init.d/rpcd restart >/dev/null 2>&1 || true
+	log "rpcd 将在 2 秒后重启以加载新的 ACL ..."
+	( sleep 2; /etc/init.d/rpcd restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
 fi
 
 log "GOMEMLIMIT: $(uci -q get wb2api.main.gomemlimit 2>/dev/null || echo 64MiB)"
