@@ -1,8 +1,8 @@
 {
-  "version": "1.0.3-r3",
-  "upstream_version": "v2026.12.27.2326",
-  "wb_ver": "1.0.3-r3",
-  "luci_ver": "1.0.3-r3",
+  "version": "1.0.3-r4",
+  "upstream_version": "v2026.12.28.1626",
+  "wb_ver": "1.0.3-r4",
+  "luci_ver": "1.0.3-r4",
   "assets": [
     "wb2api-openwrt-25.12-aarch64_cortex-a53.zip",
     "wb2api-openwrt-25.12-x86_64.zip"
